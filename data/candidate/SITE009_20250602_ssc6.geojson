@@ -1,0 +1,1 @@
+{"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[[10.72330227, -21.79024938], [10.72325435, -21.79021981], [10.72323591, -21.79024559], [10.72328383, -21.79027515], [10.72330227, -21.79024938]]]}, "properties": {"class": "vehicle-military", "score": 0.2798}}]}

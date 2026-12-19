@@ -1,0 +1,1 @@
+{"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[[61.98339779, 26.44258854], [61.98330814, 26.4426284], [61.98329409, 26.44260305], [61.98338373, 26.4425632], [61.98339779, 26.44258854]]]}, "properties": {"class": "vehicle-launcher", "score": 0.741}}]}
