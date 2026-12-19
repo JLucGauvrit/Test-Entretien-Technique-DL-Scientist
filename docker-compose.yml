@@ -1,0 +1,28 @@
+services:
+  front-gradio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: front-gradio
+    ports:
+      - "7860:7860"
+    volumes:
+      - ./app:/app
+    environment:
+      - GRADIO_SERVER_PORT=7860
+    develop:
+      
+    
+  backend-fastapi:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: backend-fastapi
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./app:/app
+    environment:
+      - FASTAPI_SERVER_PORT=8000
+      - FASTAPI_SERVER_NAME=
+
