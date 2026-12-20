@@ -1,0 +1,36 @@
+# Production (VM) : images publiées par la CI, pas de build local.
+name: detector-eval
+
+services:
+  backend-fastapi:
+    image: ghcr.io/jlucgauvrit/detector-eval-backend:${IMAGE_TAG:?}
+    restart: unless-stopped
+    # L'API n'a pas d'authentification : accessible seulement depuis la VM par défaut.
+    ports:
+      - "${API_BIND:-127.0.0.1}:8000:8000"
+    volumes:
+      - ../data:/data:ro
+      - ../results:/results
+    environment:
+      - DATA_DIR=/data
+      - RESULTS_DIR=/results
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      retries: 6
+
+  front-gradio:
+    image: ghcr.io/jlucgauvrit/detector-eval-frontend:${IMAGE_TAG:?}
+    restart: unless-stopped
+    ports:
+      - "7860:7860"
+    environment:
+      - GRADIO_SERVER_PORT=7860
+      - API_URL=http://backend-fastapi:8000
+    depends_on:
+      backend-fastapi:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:7860/')"]
+      interval: 10s
+      retries: 12

@@ -1,0 +1,64 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: docker compose build
+
+      - name: Start
+        run: docker compose up -d
+
+      - name: Smoke test
+        run: |
+          check() { curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null "$1"; }
+          check http://localhost:8000/health
+          check http://localhost:8000/datasets/default/summary
+          check http://localhost:7860/
+
+      - name: Logs
+        if: failure()
+        run: docker compose logs
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          push: true
+          # Le tag = SHA du commit : la VM ne déploie que ce qui a passé les tests.
+          tags: ghcr.io/jlucgauvrit/detector-eval-${{ matrix.service }}:${{ github.sha }}
