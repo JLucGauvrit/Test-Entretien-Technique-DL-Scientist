@@ -1,1 +1,5 @@
 /.DS_Store
+/results/*
+!/results/.gitkeep
+__pycache__/
+.vscode/
