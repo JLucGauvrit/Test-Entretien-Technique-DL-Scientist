@@ -1,49 +1,415 @@
+"""Interface Gradio : évaluer le candidate contre le baseline, tout en passant par l'API.
+
+Flux : la barre latérale fixe le jeu de données et les seuils ; « Évaluer » appelle
+POST /evaluations (+ les courbes par seuil) et garde la réponse dans un gr.State. Chaque
+onglet se redessine depuis cet état, sans nouveau calcul, quand on change un filtre.
+Les curseurs de seuil mettent aussi à jour en direct les courbes et la vue image.
+"""
+
 import os
-from pathlib import Path
 
 import gradio as gr
-import requests
+import pandas as pd
 
-API_URL = os.environ.get("API_URL", "http://localhost:8000")
+import api
+import charts
+import views
+
+DEFAULT_IOU, DEFAULT_THRESHOLD, DEFAULT_BOOTSTRAP, DEFAULT_SEED = 0.5, 0.5, 2000, 42
+
+METHOD_MD = """
+### Protocole
+
+**Appariement prédictions ↔ vérité terrain.** Par image et par classe, les prédictions sont
+prises par score décroissant ; chacune prend l'objet encore libre avec lequel son IoU est la
+plus forte, si cette IoU atteint le seuil (0,5 par défaut). Un objet n'est apparié qu'une
+fois : un doublon est une fausse alerte. Une prédiction de la mauvaise classe compte comme
+une fausse alerte **et** un véhicule manqué. Les polygones sont projetés en mètres autour du
+centre du site avant le calcul, pour que l'IoU ne dépende pas de la latitude.
+
+**Métriques.** Le **rappel** passe en premier : un véhicule non détecté ne sera très
+probablement jamais vu. La **précision** et les **fausses alertes par image** mesurent le coût
+pour les analystes, qui revoient chaque détection. Les lanceurs, prioritaires pour les
+clients, sont toujours présentés à part.
+
+**Seuil de confiance.** Chaque version livrée tourne avec un seul seuil chez le client, mais
+pas forcément le même d'une version à l'autre : les scores de deux modèles ne sont pas
+calibrés entre eux. Comparer au même seuil 0,5 mélange un vrai gain et un décalage des
+scores. On compare donc aussi le candidate réglé pour donner **la même charge analyste**,
+la même précision ou le même rappel que le baseline à son seuil de production
+(onglet *Seuil de confiance*, puis relancer l'évaluation à ce seuil pour avoir l'intervalle).
+
+**Incertitude.** Les images d'un même site ne sont pas indépendantes : on rééchantillonne
+des **sites entiers** (bootstrap, 2000 tirages, graine fixe), et les deux modèles sur les
+mêmes tirages (bootstrap apparié). On obtient l'intervalle à 95 % de la *différence*
+candidate − baseline et la part des tirages où le candidate est meilleur.
+
+### Limites assumées
+- Un seul jeu de test ; les sous-groupes multiplient les comparaisons (environ une sur 20
+  sortira « significative » par hasard) et certains comptent peu de sites.
+- IoU 0,5 sur des objets de quelques pixels : tester un seuil plus bas avec le curseur IoU
+  pour voir si les conclusions tiennent avec une localisation plus tolérante.
+- Appariement glouton (standard COCO / VOC) et non optimal (hongrois).
+- Pas d'étude de la dérive temporelle (18 mois d'acquisitions) ni de la calibration des scores.
+"""
+
+CSS = """
+.hero h1 { margin: 0 0 4px 0; font-size: 1.6rem; }
+.hero p { margin: 0; color: var(--body-text-color-subdued); }
+.api-pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:.8rem;
+            border:1px solid var(--border-color-primary); margin-left:8px; }
+.config-line { font-size:.9rem; color: var(--body-text-color-subdued); margin-bottom:12px; }
+.kpi-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:12px; }
+.kpi-grid.small { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-bottom:12px; }
+.kpi { border:1px solid var(--border-color-primary); border-radius:12px; padding:14px 16px;
+       background: var(--block-background-fill); }
+.kpi-title { font-size:.8rem; text-transform:uppercase; letter-spacing:.04em;
+             color: var(--body-text-color-subdued); margin-bottom:6px; }
+.kpi-values { font-size:1.35rem; font-weight:600; font-variant-numeric: tabular-nums; }
+.kpi-values .arrow { margin:0 6px; color: var(--body-text-color-subdued); font-weight:400; }
+.kpi-delta { margin:6px 0; font-size:1.05rem; font-weight:600; font-variant-numeric: tabular-nums; }
+.kpi-delta .ci { display:block; font-size:.8rem; font-weight:400; color: var(--body-text-color-subdued); }
+.kpi-note { margin-top:8px; font-size:.78rem; color: var(--body-text-color-subdued); }
+.dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; }
+.dot.baseline { background:#257de0; } .dot.candidate { background:#f47230; }
+.badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:.8rem; font-weight:600; }
+.badge.good { background:rgba(10,172,35,.14); color:#006c10; }
+.badge.bad { background:rgba(220,60,61,.14); color:#b42324; }
+.badge.neutral { background:rgba(128,128,128,.16); color: var(--body-text-color-subdued); }
+.dark .badge.good { color:#53c556; } .dark .badge.bad { color:#eb6263; }
+.reading { margin-top:14px; border-left:4px solid #257de0; padding:10px 16px; border-radius:8px;
+           background: var(--block-background-fill); border-top:1px solid var(--border-color-primary);
+           border-right:1px solid var(--border-color-primary); border-bottom:1px solid var(--border-color-primary); }
+.reading-title { font-weight:700; margin-bottom:4px; }
+.reading ul { margin:0; padding-left:18px; } .reading li { margin:6px 0; line-height:1.45; }
+.reading-foot { font-size:.78rem; color: var(--body-text-color-subdued); margin-top:6px; }
+table.counts { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+table.counts th, table.counts td { padding:6px 10px; border-bottom:1px solid var(--border-color-primary); text-align:right; }
+table.counts th:first-child, table.counts td:first-child { text-align:left; }
+.warn { margin-top:10px; padding:8px 14px; border-radius:8px; background:rgba(242,166,0,.12); }
+.nice-table { --font-mono: var(--font); }
+.nice-table table, .nice-table table * { font-family: var(--font) !important;
+                                         font-variant-numeric: tabular-nums; font-size:.86rem; }
+"""
 
 
-def call_api(method: str, path: str, **kwargs) -> dict:
-    try:
-        response = requests.request(method, f"{API_URL}{path}", timeout=120, **kwargs)
-    except requests.RequestException as error:
-        raise gr.Error(f"Backend injoignable ({API_URL}) : {error}")
-    if not response.ok:
-        raise gr.Error(response.json().get("detail", response.text))
-    return response.json()
+# --- données de la barre latérale ---------------------------------------------------------
+
+def dataset_choices() -> list[tuple[str, str]]:
+    return [(f"{d['name']}" + (f" · {d['dataset_id']}" if d["dataset_id"] != "default" else ""),
+             d["dataset_id"]) for d in api.datasets()]
 
 
-def default_summary() -> dict:
-    return call_api("GET", "/datasets/default/summary")
+def api_status() -> str:
+    ok = api.healthy()
+    return (f"<span class='api-pill'>{'🟢 API connectée' if ok else '🔴 API injoignable'} · "
+            f"{api.API_URL}</span>")
 
 
-def upload_dataset(zip_path: str | None) -> dict:
+def on_load():
+    choices = dataset_choices()
+    return api_status(), gr.update(choices=choices, value="default")
+
+
+def show_dataset(dataset_id: str):
+    if not dataset_id:
+        return "", pd.DataFrame()
+    summary = api.summary(dataset_id)
+    acquisitions = pd.DataFrame(api.acquisitions(dataset_id))
+    if "date" in acquisitions:
+        acquisitions["date"] = acquisitions["date"].astype(str).str[:10]
+    return views.dataset_html(summary, dataset_id), acquisitions
+
+
+def upload_dataset(zip_path: str | None):
     if zip_path is None:
         raise gr.Error("Dépose d'abord une archive .zip")
-    with open(zip_path, "rb") as f:
-        return call_api("POST", "/datasets", files={"file": (Path(zip_path).name, f, "application/zip")})
+    result = api.upload(zip_path)
+    gr.Info(f"Jeu {result['dataset_id']} chargé : {result['n_acquisitions']} images, "
+            f"{result['n_sites']} sites. Lance l'évaluation depuis la barre latérale.")
+    return gr.update(choices=dataset_choices(), value=result["dataset_id"])
 
 
-with gr.Blocks(title="Detector evaluation") as demo:
-    gr.Markdown("# Évaluation baseline vs candidate")
+# --- évaluation ------------------------------------------------------------------------------
 
-    with gr.Tab("Jeu de test fourni"):
-        load_button = gr.Button("Charger data/")
-        default_output = gr.JSON(label="Résumé")
-        load_button.click(default_summary, outputs=default_output)
+def start_message():
+    return ("⏳ **Évaluation en cours…** La première sur un couple (jeu, IoU) lance "
+            "l'appariement : environ 45 s sur le jeu fourni, ensuite quelques secondes.")
 
-    with gr.Tab("Nouveau jeu de données"):
-        gr.Markdown(
-            "Dépose un **.zip** organisé comme `data/` : `acquisitions.csv` + dossiers "
-            "`ground_truth/`, `baseline/`, `candidate/` avec un `<acquisition_id>.geojson` par acquisition."
-        )
-        zip_input = gr.File(label="Archive .zip", file_types=[".zip"])
-        upload_output = gr.JSON(label="Résumé (garde le dataset_id pour l'évaluation)")
-        zip_input.upload(upload_dataset, inputs=zip_input, outputs=upload_output)
+
+def run_evaluation(dataset_id, iou, tb, tc, n_bootstrap, seed):
+    if not dataset_id:
+        raise gr.Error("Choisir un jeu de données")
+    evaluation = api.evaluate(dataset_id=dataset_id, iou_threshold=iou, baseline_threshold=tb,
+                              candidate_threshold=tc, n_bootstrap=int(n_bootstrap), seed=int(seed))
+    curves = api.curves(dataset_id, iou)
+    return evaluation, curves, status_message(evaluation, dataset_id, iou, tb, tc)
+
+
+def status_message(ev, dataset_id, iou, tb, tc) -> str:
+    if not ev:
+        return "Aucune évaluation pour l'instant."
+    c = ev["config"]
+    current = (c["dataset_id"], round(c["iou_threshold"], 2), round(c["confidence_threshold"]["baseline"], 2),
+               round(c["confidence_threshold"]["candidate"], 2))
+    if current != (dataset_id, round(iou, 2), round(tb, 2), round(tc, 2)):
+        return ("⚠️ **Paramètres modifiés** : les courbes et la vue image suivent déjà les curseurs, "
+                "mais la synthèse et les intervalles datent de l'évaluation précédente. "
+                "Cliquer sur **Évaluer** pour les mettre à jour.")
+    return f"✅ Évaluation **{ev['evaluation_id']}** à jour."
+
+
+def _curves_df(cv) -> pd.DataFrame:
+    return pd.DataFrame(cv["curves"])
+
+
+def render_summary(ev, cv):
+    if not ev:
+        return "", charts.empty(), pd.DataFrame()
+    rows = views.class_rows(ev)
+    return (views.summary_html(ev, _curves_df(cv)),
+            charts.forest_figure(rows, title="Différence candidate − baseline par classe (IC 95 %)"),
+            views.class_table(ev))
+
+
+def render_thresholds(ev, cv, cls, tb, tc):
+    if not ev or not cv:
+        return charts.empty(), charts.empty(), charts.empty(), pd.DataFrame(), ""
+    thresholds = {"baseline": tb, "candidate": tc}
+    curves = _curves_df(cv)
+    n_acq = cv["n_acquisitions"]
+    note = (f"Seuils du candidate qui égalent le baseline réglé à "
+            f"**{ev['config']['confidence_threshold']['baseline']:.2f}** (seuil de l'évaluation), "
+            f"pour : **{views.CLASS_LABELS[cls]}**. Un bouton règle le candidate sur ce seuil et relance "
+            "l'évaluation, pour obtenir l'intervalle de confiance à ce point de fonctionnement.")
+    return (charts.threshold_figure(curves, cls, thresholds, n_acq),
+            charts.pr_figure(curves, cls, thresholds),
+            charts.histogram_figure(pd.DataFrame(cv["score_histograms"]), cls, thresholds),
+            views.operating_table(ev, cls, n_acq), note)
+
+
+def render_slices(ev, cls, metric):
+    if not ev:
+        return charts.empty(), pd.DataFrame()
+    rows = views.slice_rows(ev, cls, metric)
+    title = f"{views.METRIC_LABELS[metric]} · {views.CLASS_LABELS[cls]} : candidate − baseline par sous-groupe"
+    return charts.forest_figure(rows, title=title), views.slice_table(rows)
+
+
+def _acquisitions(ev, sort, provider) -> tuple[pd.DataFrame, str | None]:
+    table = views.acquisition_table(ev, sort, provider)
+    return table, (table["Acquisition"].iloc[0] if len(table) else None)
+
+
+def render_acquisitions(ev, sort, provider):
+    if not ev:
+        return pd.DataFrame(), gr.update(choices=[])
+    table, first = _acquisitions(ev, sort, provider)
+    return table, gr.update(choices=list(table["Acquisition"]), value=first)
+
+
+def render_viewer(ev, acquisition_id, tb, tc):
+    if not ev or not acquisition_id:
+        return charts.empty("Choisir une image", 620), ""
+    c = ev["config"]
+    detections = api.detections(c["dataset_id"], acquisition_id, c["iou_threshold"], tb, tc)
+    return charts.acquisition_figure(detections), views.acquisition_caption(detections)
+
+
+def render_export(ev):
+    history = pd.DataFrame([
+        {"Évaluation": e.get("evaluation_id"), "Date (UTC)": e.get("date_utc"), "Jeu": e.get("dataset_id"),
+         "IoU": e.get("iou_threshold"),
+         "Seuil baseline": (e.get("confidence_threshold") or {}).get("baseline"),
+         "Seuil candidate": (e.get("confidence_threshold") or {}).get("candidate"),
+         "Bootstrap": e.get("n_bootstrap"), "Graine": e.get("seed")}
+        for e in api.evaluations()])
+    if not ev:
+        return "", None, history
+    info = (f"Évaluation **{ev['evaluation_id']}** — archive avec un CSV par table (métriques, "
+            "courbes, bootstrap, sous-groupes, points de fonctionnement, tables appariées) et "
+            "`config.json` pour la refaire à l'identique.")
+    return info, api.archive(ev["evaluation_id"]), history
+
+
+def render_all(ev, cv, cls_t, tb, tc, cls_s, metric_s, sort, provider):
+    acq_table, first = _acquisitions(ev, sort, provider)
+    return (*render_summary(ev, cv), *render_thresholds(ev, cv, cls_t, tb, tc),
+            *render_slices(ev, cls_s, metric_s),
+            acq_table, gr.update(choices=list(acq_table["Acquisition"]), value=first),
+            *render_viewer(ev, first, tb, tc), *render_export(ev))
+
+
+def pick_threshold(criterion):
+    def pick(ev, cls, current):
+        threshold = views.operating_threshold(ev, cls, criterion) if ev else None
+        if threshold is None:
+            gr.Warning("Aucun seuil du candidate ne satisfait ce critère pour cette classe.")
+            return current
+        return threshold
+    return pick
+
+
+# --- mise en page ----------------------------------------------------------------------------
+
+with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=True) as demo:
+    evaluation_state = gr.State(None)
+    curves_state = gr.State(None)
+
+    with gr.Sidebar(open=True, width=330):
+        gr.Markdown("### Paramètres de l'évaluation")
+        dataset = gr.Dropdown(label="Jeu de données", choices=[], value=None, interactive=True)
+        iou = gr.Slider(0.1, 0.9, value=DEFAULT_IOU, step=0.05, label="Seuil d'IoU (appariement)",
+                        info="Recouvrement minimal pour qu'une prédiction compte comme trouvée")
+        baseline_t = gr.Slider(0.01, 0.99, value=DEFAULT_THRESHOLD, step=0.01,
+                               label="🔵 Seuil de confiance baseline")
+        candidate_t = gr.Slider(0.01, 0.99, value=DEFAULT_THRESHOLD, step=0.01,
+                                label="🟠 Seuil de confiance candidate",
+                                info="Un seuil par version livrée : ils peuvent différer")
+        with gr.Accordion("Incertitude (bootstrap par site)", open=False):
+            n_bootstrap = gr.Number(DEFAULT_BOOTSTRAP, label="Tirages", precision=0, minimum=100, maximum=20000)
+            seed = gr.Number(DEFAULT_SEED, label="Graine", precision=0)
+        with gr.Row():
+            run_button = gr.Button("Évaluer", variant="primary", scale=2)
+            reset_button = gr.Button("0,5 / 0,5", scale=1)
+        status = gr.Markdown("Aucune évaluation pour l'instant.")
+
+    with gr.Row(elem_classes="hero"):
+        gr.HTML("<h1>Faut-il livrer le candidate&nbsp;?</h1>"
+                "<p>Détecteur de véhicules militaires sur imagerie satellite THR : comparaison "
+                "indépendante du candidate et du baseline de production sur le jeu de test.</p>")
+        api_pill = gr.HTML()
+
+    with gr.Tabs():
+        with gr.Tab("Synthèse"):
+            summary_html = gr.HTML()
+            class_plot = gr.Plot(show_label=False)
+            class_df = gr.Dataframe(label="Détail par classe", interactive=False, wrap=True, elem_classes="nice-table")
+
+        with gr.Tab("Seuil de confiance"):
+            threshold_class = gr.Radio([(views.CLASS_LABELS[c], c) for c in views.CLASSES], value="all",
+                                       label="Classe", info="Les points suivent les curseurs de seuil en direct")
+            threshold_plot = gr.Plot(show_label=False)
+            with gr.Row():
+                pr_plot = gr.Plot(show_label=False)
+                histogram_plot = gr.Plot(show_label=False)
+            gr.Markdown("#### Points de fonctionnement équivalents")
+            operating_note = gr.Markdown()
+            operating_df = gr.Dataframe(interactive=False, wrap=True, elem_classes="nice-table")
+            with gr.Row():
+                same_fp_button = gr.Button("Candidate à même charge analyste", variant="secondary")
+                same_precision_button = gr.Button("Candidate à même précision")
+                same_recall_button = gr.Button("Candidate à même rappel")
+
+        with gr.Tab("Sous-groupes"):
+            gr.Markdown("Où les modèles diffèrent : par fournisseur, satellite et conditions "
+                        "d'acquisition. Intervalle à 95 % par bootstrap des sites du groupe ; "
+                        "un groupe de peu de sites donne un intervalle large.")
+            with gr.Row():
+                slice_class = gr.Radio([(views.CLASS_LABELS[c], c) for c in views.CLASSES],
+                                       value="vehicle-launcher", label="Classe")
+                slice_metric = gr.Radio([("Rappel", "recall"), ("Précision", "precision")],
+                                        value="recall", label="Métrique")
+            slice_plot = gr.Plot(show_label=False)
+            slice_df = gr.Dataframe(interactive=False, wrap=True, elem_classes="nice-table")
+
+        with gr.Tab("Images"):
+            gr.Markdown("Les images où les deux modèles divergent le plus, pour comprendre *pourquoi*. "
+                        "Cliquer une ligne pour l'afficher.")
+            with gr.Row():
+                acquisition_sort = gr.Dropdown(list(views.ACQUISITION_SORTS), label="Trier par",
+                                               value=next(iter(views.ACQUISITION_SORTS)))
+                acquisition_provider = gr.Dropdown(["Tous", "MAXAR", "AIRBUS", "PLANET"], value="Tous",
+                                                   label="Fournisseur")
+                acquisition_id = gr.Dropdown(label="Image affichée", choices=[], interactive=True)
+            acquisition_df = gr.Dataframe(interactive=False, max_height=320, elem_classes="nice-table")
+            acquisition_caption = gr.Markdown()
+            acquisition_plot = gr.Plot(show_label=False)
+
+        with gr.Tab("Données"):
+            dataset_info = gr.HTML()
+            with gr.Accordion("Déposer un nouveau jeu de données (.zip)", open=False):
+                gr.Markdown("Même organisation que `data/` : `acquisitions.csv` et les dossiers "
+                            "`ground_truth/`, `baseline/`, `candidate/` avec un `<acquisition_id>.geojson` "
+                            "par acquisition. L'archive est validée par l'API avant d'être acceptée.")
+                zip_input = gr.File(label="Archive .zip", file_types=[".zip"])
+            acquisitions_df = gr.Dataframe(label="Acquisitions (acquisitions.csv)", interactive=False, elem_classes="nice-table",
+                                           max_height=400)
+
+        with gr.Tab("Méthode & export"):
+            with gr.Row():
+                with gr.Column(scale=3):
+                    gr.Markdown(METHOD_MD)
+                with gr.Column(scale=2):
+                    gr.Markdown("### Export")
+                    export_info = gr.Markdown()
+                    download = gr.DownloadButton("Télécharger les résultats (.zip)", value=None)
+                    gr.Markdown(f"API : [{api.API_URL}/docs]({api.API_URL}/docs) (en local : "
+                                "http://localhost:8000/docs)")
+            history_df = gr.Dataframe(label="Évaluations précédentes (RESULTS_DIR/evaluations)",
+                                      interactive=False, elem_classes="nice-table")
+
+    # --- câblage -------------------------------------------------------------------------------
+    params = [dataset, iou, baseline_t, candidate_t, n_bootstrap, seed]
+    view_inputs = [evaluation_state, curves_state, threshold_class, baseline_t, candidate_t,
+                   slice_class, slice_metric, acquisition_sort, acquisition_provider]
+    view_outputs = [summary_html, class_plot, class_df,
+                    threshold_plot, pr_plot, histogram_plot, operating_df, operating_note,
+                    slice_plot, slice_df, acquisition_df, acquisition_id,
+                    acquisition_plot, acquisition_caption, export_info, download, history_df]
+
+    def evaluate_after(event):
+        """Enchaîne : message d'attente -> POST /evaluations -> redessin de tous les onglets."""
+        return (event.then(start_message, outputs=status)
+                .then(run_evaluation, inputs=params, outputs=[evaluation_state, curves_state, status])
+                .success(render_all, inputs=view_inputs, outputs=view_outputs))
+
+    load = demo.load(on_load, outputs=[api_pill, dataset])
+    load.then(show_dataset, inputs=dataset, outputs=[dataset_info, acquisitions_df])
+    evaluate_after(load)
+
+    evaluate_after(run_button.click(lambda: None))
+    evaluate_after(reset_button.click(lambda: (DEFAULT_THRESHOLD, DEFAULT_THRESHOLD),
+                                      outputs=[baseline_t, candidate_t]))
+    for button, criterion in ((same_fp_button, "same_fp"), (same_precision_button, "same_precision"),
+                              (same_recall_button, "same_recall")):
+        evaluate_after(button.click(pick_threshold(criterion),
+                                    inputs=[evaluation_state, threshold_class, candidate_t],
+                                    outputs=candidate_t))
+
+    dataset.input(show_dataset, inputs=dataset, outputs=[dataset_info, acquisitions_df])
+    zip_input.upload(upload_dataset, inputs=zip_input, outputs=dataset).success(
+        show_dataset, inputs=dataset, outputs=[dataset_info, acquisitions_df])
+
+    # Curseurs : courbes et vue image en direct, et signal si la synthèse n'est plus à jour.
+    for slider in (baseline_t, candidate_t):
+        slider.release(render_thresholds,
+                       inputs=[evaluation_state, curves_state, threshold_class, baseline_t, candidate_t],
+                       outputs=[threshold_plot, pr_plot, histogram_plot, operating_df, operating_note]) \
+              .then(render_viewer, inputs=[evaluation_state, acquisition_id, baseline_t, candidate_t],
+                    outputs=[acquisition_plot, acquisition_caption])
+    for control in (dataset, iou, baseline_t, candidate_t):
+        control.change(status_message, inputs=[evaluation_state, dataset, iou, baseline_t, candidate_t],
+                       outputs=status)
+
+    threshold_class.change(render_thresholds,
+                           inputs=[evaluation_state, curves_state, threshold_class, baseline_t, candidate_t],
+                           outputs=[threshold_plot, pr_plot, histogram_plot, operating_df, operating_note])
+    for control in (slice_class, slice_metric):
+        control.change(render_slices, inputs=[evaluation_state, slice_class, slice_metric],
+                       outputs=[slice_plot, slice_df])
+    for control in (acquisition_sort, acquisition_provider):
+        control.change(render_acquisitions, inputs=[evaluation_state, acquisition_sort, acquisition_provider],
+                       outputs=[acquisition_df, acquisition_id])
+
+    def select_row(evt: gr.SelectData):
+        return evt.row_value[0]
+
+    acquisition_df.select(select_row, outputs=acquisition_id)
+    acquisition_id.change(render_viewer, inputs=[evaluation_state, acquisition_id, baseline_t, candidate_t],
+                          outputs=[acquisition_plot, acquisition_caption])
+
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=int(os.environ.get("GRADIO_SERVER_PORT", 7860)))
+    demo.launch(server_name="0.0.0.0", server_port=int(os.environ.get("GRADIO_SERVER_PORT", 7860)),
+                theme=gr.themes.Soft(primary_hue="blue", neutral_hue="slate"), css=CSS)

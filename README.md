@@ -38,12 +38,41 @@ partir de leurs seuls fichiers de prédictions. Réalisé pour le challenge tech
 
 | Chemin | Rôle |
 |---|---|
-| `backend/app/main.py` | API FastAPI (`/health`, `/datasets/default/summary`, `POST /datasets`) |
-| `backend/app/evaluations/` | Package d'évaluation réutilisable : chargement des données (`data_collect.py`), appariement prédictions / vérité terrain (`matching.py`) |
-| `frontend/app/main.py` | Interface Gradio, appelle le backend via `API_URL` |
+| `backend/app/main.py` | API FastAPI (routes ci-dessous) |
+| `backend/app/workspace.py` | Jeux de données disponibles (fourni + déposés) et cache de l'appariement par (jeu, IoU) |
+| `backend/app/run_evaluation.py` | `evaluate()` : toutes les tables de résultats à partir des tables appariées ; utilisable aussi en CLI |
+| `backend/app/evaluations/` | Package d'évaluation réutilisable : chargement (`data_collect.py`), appariement (`matching.py`), métriques (`metrics.py`), bootstrap par site (`uncertainty.py`), seuils équivalents (`operating_points.py`) |
+| `frontend/app/` | Interface Gradio (`main.py` mise en page, `api.py` client HTTP, `charts.py` graphiques, `views.py` textes et tableaux) |
 | `data/` | `acquisitions.csv` + `ground_truth/`, `baseline/`, `candidate/` (un GeoJSON par acquisition) |
-| `results/` | Sorties des évaluations |
+| `results/` | Sorties des évaluations (`results/evaluations/<id>/` pour celles lancées depuis l'API) |
 | `deploy/` | Déploiement sur la VM (voir [deploy/README.md](deploy/README.md)) |
+
+### API
+
+L'interface n'accède à rien d'autre que l'API : tout ce qu'elle montre est aussi disponible par HTTP.
+
+| Route | Rôle |
+|---|---|
+| `GET /health` | Santé |
+| `GET /datasets` · `POST /datasets` | Jeux disponibles · dépôt d'un `.zip` au format de `data/` (validé) |
+| `GET /datasets/{id}/summary` · `/acquisitions` | Résumé (images, sites, objets) · métadonnées ; `id = default` pour `data/` |
+| `GET /datasets/{id}/curves?iou_threshold=` | Rappel, précision, TP, FP par seuil de confiance (pas de 0,01) et histogrammes de scores |
+| `GET /datasets/{id}/acquisitions/{acq}/detections` | Polygones d'une image (en mètres) avec leur statut TP / FP / manqué aux seuils donnés |
+| `POST /evaluations` | Évaluation complète : un seuil **par modèle**, IC 95 % par bootstrap de sites, sous-groupes, seuils équivalents, table par image ; écrite sur disque |
+| `GET /evaluations` · `GET /evaluations/{id}/archive` | Historique · archive `.zip` des CSV et du `config.json` |
+
+L'appariement prend ~45 s sur le jeu fourni : il est pré-calculé au démarrage de l'API (IoU 0,5) puis gardé en mémoire ; une évaluation prend ensuite quelques secondes.
+
+### Interface
+
+| Onglet | Contenu |
+|---|---|
+| Synthèse | Rappel, précision, fausses alertes par image avec IC 95 % ; lecture guidée (vérification de l'affirmation 57 % → 71 %, comparaison à charge analyste égale, sous-groupes défavorables) |
+| Seuil de confiance | Courbes rappel / fausses alertes selon le seuil, précision-rappel, distribution des scores TP / FP ; seuils du candidate qui égalent le baseline (charge, précision, rappel), applicables en un clic |
+| Sous-groupes | Différences par fournisseur, satellite, GSD, angle, neige, nuages, avec IC 95 % |
+| Images | Images où les modèles divergent le plus ; vue vérité terrain / prédictions côte à côte |
+| Données | Résumé du jeu, métadonnées, dépôt d'un nouveau jeu `.zip` |
+| Méthode & export | Protocole et limites, téléchargement des résultats, historique |
 
 Les coordonnées sont en WGS84 (EPSG:4326) : toute surface ou distance en mètres passe par une projection locale. Un `FeatureCollection` vide est valide et reste compté.
 
