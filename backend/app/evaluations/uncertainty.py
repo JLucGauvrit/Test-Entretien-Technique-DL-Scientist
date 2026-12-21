@@ -33,7 +33,7 @@ def _recall_precision(sums: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
-                         threshold: float, cls: str | None = None,
+                         threshold: float | dict[str, float], cls: str | None = None,
                          n_bootstrap: int = N_BOOTSTRAP, seed: int = SEED) -> pd.DataFrame:
     """Rappel et précision de chaque modèle et de la différence, avec intervalle à 95 %.
 

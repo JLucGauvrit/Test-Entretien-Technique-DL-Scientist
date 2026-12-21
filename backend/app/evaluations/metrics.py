@@ -14,18 +14,29 @@ DEFAULT_BY = ("source", "class")
 DEFAULT_THRESHOLDS = tuple(np.round(np.arange(0.05, 1.0, 0.05), 2))
 
 
+def _per_row_threshold(table: pd.DataFrame, threshold: float | dict[str, float]):
+    """Seuil unique, ou un seuil par modèle ({"baseline": 0.5, "candidate": 0.7})."""
+    if isinstance(threshold, dict):
+        return table["source"].map(threshold).astype(float)
+    return threshold
+
+
 def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
-                         threshold: float, by=DEFAULT_BY) -> pd.DataFrame:
+                         threshold: float | dict[str, float], by=DEFAULT_BY) -> pd.DataFrame:
     """TP, FP, FN, rappel et précision à un seuil de confiance, pour chaque groupe de `by`.
 
+    `threshold` : un seuil commun, ou un dict source -> seuil. Chaque version livrée a son
+    propre seuil chez le client, donc on doit pouvoir comparer les modèles à des seuils
+    différents (ex. à charge analyste égale).
     `by` peut contenir n'importe quelle colonne commune aux deux tables :
     source, class, site_id, provider, satellite, snow_cover_pct...
     """
     by = list(by)
-    kept = predictions[predictions["score"] >= threshold]
+    kept = predictions[predictions["score"] >= _per_row_threshold(predictions, threshold)]
 
     n_gt = ground_truth.groupby(by).size()
-    found = ground_truth[ground_truth["matched_score"] >= threshold].groupby(by).size()
+    found = ground_truth[ground_truth["matched_score"]
+                         >= _per_row_threshold(ground_truth, threshold)].groupby(by).size()
     tp = kept[kept["is_tp"]].groupby(by).size()
     fp = kept[~kept["is_tp"]].groupby(by).size()
 
