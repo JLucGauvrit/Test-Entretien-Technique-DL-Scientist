@@ -45,7 +45,9 @@ def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
         predictions = predictions[predictions["class"] == cls]
         ground_truth = ground_truth[ground_truth["class"] == cls]
 
-    sites = np.sort(ground_truth["site_id"].unique())
+    # Sites avec au moins un objet OU une prédiction : un site sans objet de la classe
+    # peut quand même avoir des faux positifs, qui doivent compter dans la précision.
+    sites = np.sort(pd.concat([ground_truth["site_id"], predictions["site_id"]]).unique())
     base = _counts_by_site(predictions, ground_truth, threshold, "baseline", sites)
     cand = _counts_by_site(predictions, ground_truth, threshold, "candidate", sites)
 

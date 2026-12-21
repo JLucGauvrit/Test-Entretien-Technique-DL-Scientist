@@ -64,8 +64,12 @@ def match_group(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
         iou_scores.append(best_iou)
         is_tp.append(matched)
 
-    predictions = predictions.assign(iou=iou_scores, is_tp=is_tp)
-    ground_truth = ground_truth.assign(matched_score=ground_truth_scores)
+    # Types imposés : sinon une liste vide (groupe sans prédiction) donne une colonne non
+    # booléenne, la concaténation passe is_tp en object et `~is_tp` ne nie plus rien.
+    predictions = predictions.assign(iou=pd.Series(iou_scores, index=predictions.index, dtype=float),
+                                     is_tp=pd.Series(is_tp, index=predictions.index, dtype=bool))
+    ground_truth = ground_truth.assign(
+        matched_score=pd.Series(ground_truth_scores, index=ground_truth.index, dtype=float))
 
     return predictions, ground_truth
 
