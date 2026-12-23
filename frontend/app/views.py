@@ -59,7 +59,7 @@ def _kpi(title: str, row: dict, note: str = "") -> str:
       <div class="kpi-delta">{pts(row['delta'])}
         <span class="ci">IC 95 % [{pts(row['delta_low'])} ; {pts(row['delta_high'])}]</span></div>
       <span class="badge {css}">{label}</span>
-      <div class="kpi-note">P(candidate meilleur) = {row['p_delta_positive']:.0%}{note}</div>
+      <div class="kpi-note">P(candidate meilleur) = {pct(row['p_delta_positive'], 0)}{note}</div>
     </div>"""
 
 
@@ -181,7 +181,7 @@ def class_table(ev: dict) -> pd.DataFrame:
             "Classe": CLASS_LABELS[r["class"]], "Métrique": METRIC_LABELS[r["metric"]],
             "Baseline": pct(r["baseline"]), "Candidate": pct(r["candidate"]), "Δ": pts(r["delta"]),
             "IC 95 %": f"[{pts(r['delta_low'])} ; {pts(r['delta_high'])}]",
-            "P(Δ > 0)": f"{r['p_delta_positive']:.0%}",
+            "P(Δ > 0)": pct(r['p_delta_positive'], 0),
             "Lecture": verdict(r["delta_low"], r["delta_high"])[1],
             "TP / FP / FN baseline": f"{int(b['tp'])} / {int(b['fp'])} / {int(b['fn'])}",
             "TP / FP / FN candidate": f"{int(c['tp'])} / {int(c['fp'])} / {int(c['fn'])}",

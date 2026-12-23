@@ -84,5 +84,13 @@ def test_extracted_dataset_can_be_loaded(tmp_path):
     assert list(dataset.acquisitions["acquisition_id"]) == ["a1"]
 
 
+def test_file_that_is_not_a_zip_raises_value_error(tmp_path):
+    fake = tmp_path / "data.zip"
+    fake.write_bytes(b"pas une archive")
+
+    with pytest.raises(ValueError, match="illisible"):
+        extract_zip(fake, tmp_path / "out")
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

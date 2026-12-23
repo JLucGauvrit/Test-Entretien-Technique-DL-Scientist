@@ -72,8 +72,8 @@ def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
 
         - C{baseline}, C{candidate}, C{delta} : valeurs observées sur le jeu complet ;
         - C{delta_low}, C{delta_high} : bornes de l'intervalle, tirages non définis ignorés ;
-        - C{p_delta_positive} : part des tirages où le candidate est meilleur. Un tirage où la
-          métrique n'est pas définie (NaN) compte comme « pas meilleur ».
+        - C{p_delta_positive} : part des tirages où le candidate est meilleur, parmi ceux
+          où la différence est définie (NaN si aucun ne l'est).
     """
     if cls is not None:
         predictions = predictions[predictions["class"] == cls]
@@ -98,6 +98,8 @@ def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     rows = []
     for i, metric in enumerate(("recall", "precision")):
         delta = cand_boot[i] - base_boot[i]
+        # NaN > 0 vaut False : sans ce filtre, un tirage non défini compterait contre le candidate
+        defined = delta[~np.isnan(delta)]
         rows.append({
             "metric": metric,
             "baseline": base_obs[i],
@@ -105,6 +107,6 @@ def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
             "delta": cand_obs[i] - base_obs[i],
             "delta_low": np.nanpercentile(delta, 100 * ALPHA / 2),
             "delta_high": np.nanpercentile(delta, 100 * (1 - ALPHA / 2)),
-            "p_delta_positive": float(np.nanmean(delta > 0)),
+            "p_delta_positive": float(np.mean(defined > 0)) if defined.size else np.nan,
         })
     return pd.DataFrame(rows)

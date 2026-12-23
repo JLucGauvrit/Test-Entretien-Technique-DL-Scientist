@@ -76,10 +76,8 @@ def save_upload(file: BinaryIO, filename: str) -> tuple[str, dict]:
     @param filename: nom d'origine, gardé dans meta.json pour l'affichage.
     @return: C{(dataset_id, résumé)}, résumé au format de
         L{evaluations.data_collect.Dataset.summary}.
-    @raise ValueError: archive ou données non conformes.
+    @raise ValueError: archive illisible ou données non conformes.
     @raise OSError: fichier attendu absent, ou erreur d'écriture.
-    @raise zipfile.BadZipFile: fichier qui n'est pas un .zip lisible ; dans ce cas le dossier
-        créé n'est pas supprimé.
     """
     dataset_id = uuid.uuid4().hex[:8]
     folder = UPLOAD_DIR / dataset_id

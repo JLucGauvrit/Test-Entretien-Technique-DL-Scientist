@@ -201,17 +201,19 @@ def extract_zip(zip_path: Path, target_dir: Path) -> Path:
     @param zip_path: archive .zip à extraire.
     @param target_dir: dossier de destination.
     @return: le dossier qui contient acquisitions.csv.
-    @raise ValueError: chemin qui sort du dossier cible (attaque « zip slip »), ou archive qui
-        ne contient pas exactement un acquisitions.csv.
-    @raise zipfile.BadZipFile: le fichier n'est pas une archive .zip lisible.
+    @raise ValueError: archive illisible ou corrompue, chemin qui sort du dossier cible
+        (attaque « zip slip »), ou archive qui ne contient pas exactement un acquisitions.csv.
     """
     target_dir = target_dir.resolve()
-    with zipfile.ZipFile(zip_path) as archive:
-        for member in archive.namelist():
-            # Protection "zip slip" : aucun fichier ne doit sortir du dossier cible
-            if not (target_dir / member).resolve().is_relative_to(target_dir):
-                raise ValueError(f"Chemin interdit dans l'archive : {member}")
-        archive.extractall(target_dir)
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            for member in archive.namelist():
+                # Protection "zip slip" : aucun fichier ne doit sortir du dossier cible
+                if not (target_dir / member).resolve().is_relative_to(target_dir):
+                    raise ValueError(f"Chemin interdit dans l'archive : {member}")
+            archive.extractall(target_dir)
+    except zipfile.BadZipFile as error:  # n'hérite pas de ValueError
+        raise ValueError("Archive .zip illisible ou corrompue") from error
 
     candidates = [p.parent for p in target_dir.rglob("acquisitions.csv") if "__MACOSX" not in p.parts]
     if len(candidates) != 1:

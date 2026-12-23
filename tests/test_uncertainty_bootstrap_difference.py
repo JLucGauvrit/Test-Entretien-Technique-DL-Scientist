@@ -178,5 +178,24 @@ def test_class_filter_keeps_false_positives_of_sites_without_that_class():
         pooled.set_index("source").loc["baseline", "precision"])
 
 
+def test_undefined_draws_are_ignored_in_p_delta_positive():
+    # Régression : S2 n'a que des objets manqués, sans prédiction. Un tirage qui ne contient
+    # que S2 n'a pas de précision ; il comptait comme « candidate pas meilleur ».
+    tables = site_tables([
+        ("S1", "baseline", L, 1, 1, 1), ("S1", "candidate", L, 2, 0, 0),
+        ("S2", "baseline", L, 0, 1, 0), ("S2", "candidate", L, 0, 1, 0),
+    ])
+
+    out = by_metric(bootstrap_difference(*tables, threshold=0.5, n_bootstrap=200))
+
+    assert out.loc["precision", "p_delta_positive"] == 1.0
+
+
+def test_p_delta_positive_is_nan_when_no_draw_is_defined():
+    out = by_metric(bootstrap_difference(*varied_tables(), threshold=0.95, n_bootstrap=50))
+
+    assert np.isnan(out.loc["precision", "p_delta_positive"])
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
