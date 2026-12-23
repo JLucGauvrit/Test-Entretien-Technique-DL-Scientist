@@ -1,11 +1,20 @@
 """Lance l'évaluation complète : charge, apparie, calcule les métriques et l'incertitude.
 
-Usage (depuis backend/app) :  python run_evaluation.py
-Les paramètres sont ceux de run_evaluation() ; ils sont tous écrits dans config.json
+Usage, depuis backend/app::
+
+    python run_evaluation.py
+
+Les paramètres sont ceux de L{run_evaluation}() ; ils sont tous écrits dans config.json
 à côté des résultats, pour pouvoir refaire exactement la même évaluation.
 
-evaluate() fait le calcul à partir des tables déjà appariées (l'appariement est l'étape
+L{evaluate}() fait le calcul à partir des tables déjà appariées (l'appariement est l'étape
 lente) : l'API l'appelle aussi, avec des tables gardées en cache.
+
+@var CONFIDENCE_THRESHOLD: seuil de confiance de référence (celui de l'affirmation à vérifier).
+@var MODELS: les deux modèles comparés.
+@var CONDITION_BINS: découpage des conditions d'acquisition continues, sous la forme
+    nom -> (colonne d'origine, bornes, libellés).
+@var SLICES: colonnes utilisées pour les résultats par sous-groupe.
 """
 
 import json
@@ -37,21 +46,34 @@ SLICES = ("provider", "satellite", *CONDITION_BINS)  # découpages par sous-grou
 
 
 def default_results_dir() -> Path:
-    """RESULTS_DIR si défini (cas Docker : /results), sinon le dossier results/ du dépôt."""
+    """Donne le dossier de sortie à utiliser quand aucun n'est précisé.
+
+    @return: C{RESULTS_DIR} si la variable d'environnement est définie (cas Docker : /results),
+        sinon le dossier results/ du dépôt.
+    """
     if "RESULTS_DIR" in os.environ:
         return Path(os.environ["RESULTS_DIR"])
     return Path(__file__).resolve().parents[2] / "results"
 
 
 def as_thresholds(confidence_threshold: float | dict[str, float]) -> dict[str, float]:
-    """Un seuil commun ou un seuil par modèle -> toujours {"baseline": t_b, "candidate": t_c}."""
+    """Normalise le seuil de confiance en un seuil par modèle.
+
+    @param confidence_threshold: seuil commun, ou dict modèle -> seuil.
+    @return: toujours C{{"baseline": t_b, "candidate": t_c}}.
+    @raise KeyError: dict auquel il manque un des deux modèles.
+    """
     if isinstance(confidence_threshold, dict):
         return {model: float(confidence_threshold[model]) for model in MODELS}
     return {model: float(confidence_threshold) for model in MODELS}
 
 
 def add_condition_bins(table: pd.DataFrame) -> pd.DataFrame:
-    """Ajoute les colonnes gsd, off_nadir, snow, cloud (classes de conditions d'acquisition)."""
+    """Ajoute les classes de conditions d'acquisition définies dans L{CONDITION_BINS}.
+
+    @param table: table avec les métadonnées d'acquisition.
+    @return: copie de la table avec les colonnes C{gsd}, C{off_nadir}, C{snow} et C{cloud}.
+    """
     bins = {name: pd.cut(table[column], edges, labels=labels).astype(str)
             for name, (column, edges, labels) in CONDITION_BINS.items()}
     return table.assign(**bins)
@@ -62,6 +84,14 @@ def acquisition_table(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     """Une ligne par acquisition : objets, TP / FP / FN de chaque modèle et différences.
 
     Sert à trouver les images où les deux modèles divergent le plus, pour les regarder.
+
+    @param predictions: table des prédictions appariées.
+    @param ground_truth: table de vérité terrain appariée.
+    @param thresholds: seuil de confiance de chaque modèle.
+    @param acquisitions: métadonnées de toutes les acquisitions du jeu.
+    @return: métadonnées, C{n_gt}, comptes suffixés par le modèle (ex. C{fp_candidate}),
+        C{delta_found} et C{delta_fp} (candidate - baseline). Les acquisitions sans objet ni
+        prédiction sont présentes, avec des comptes à 0.
     """
     per = metrics_at_threshold(predictions, ground_truth, thresholds, by=["acquisition_id", "source"])
     wide = per.pivot(index="acquisition_id", columns="source", values=["n_gt", "tp", "fp", "fn"])
@@ -88,6 +118,17 @@ def slice_differences(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     """Différence candidate - baseline avec intervalle à 95 %, par sous-groupe et par classe.
 
     Le bootstrap par site est refait dans chaque sous-groupe (sites présents dans le groupe).
+    Avec beaucoup de sous-groupes, quelques intervalles excluent 0 par hasard : ces résultats
+    servent à repérer des pistes, pas à conclure seuls.
+
+    @param predictions: prédictions appariées, avec les colonnes de L{add_condition_bins}.
+    @param ground_truth: vérité terrain appariée, avec les mêmes colonnes.
+    @param thresholds: seuil de confiance de chaque modèle.
+    @param n_bootstrap: nombre de tirages.
+    @param seed: graine du générateur aléatoire.
+    @return: colonnes de L{evaluations.uncertainty.bootstrap_difference}, plus C{slice} (type de
+        découpage), C{group}, C{class}, C{n_sites} (sites avec au moins un objet) et C{n_gt}.
+        Un groupe sans aucun objet de la classe est omis.
     """
     tables = []
     for column in SLICES:
@@ -111,10 +152,25 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
              confidence_threshold: float | dict[str, float] = CONFIDENCE_THRESHOLD,
              n_bootstrap: int = N_BOOTSTRAP, seed: int = SEED,
              curves: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
-    """Toutes les tables de résultats à partir des tables appariées (match_dataset).
+    """Calcule toutes les tables de résultats à partir des tables appariées.
 
-    curves : courbes par seuil déjà calculées (threshold_curves), pour éviter de les
-    recalculer quand seul le seuil de confiance change.
+    @param predictions: prédictions appariées par L{evaluations.matching.match_dataset}.
+    @param ground_truth: vérité terrain appariée par la même fonction.
+    @param acquisitions: métadonnées de toutes les acquisitions du jeu.
+    @param confidence_threshold: seuil commun, ou dict modèle -> seuil.
+    @param n_bootstrap: nombre de tirages du bootstrap.
+    @param seed: graine du générateur aléatoire.
+    @param curves: courbes par seuil déjà calculées
+        (L{evaluations.operating_points.threshold_curves}), pour éviter de les recalculer quand
+        seul le seuil de confiance change.
+    @return: dictionnaire nom -> table :
+
+        - C{metrics_overall}, C{metrics_by_class}, C{metrics_by_slice} : métriques aux seuils
+          choisis, au global, par classe et par sous-groupe ;
+        - C{metrics_by_threshold} : courbes par seuil ;
+        - C{bootstrap_difference}, C{bootstrap_by_slice} : différences avec intervalle à 95 % ;
+        - C{operating_points} : seuils du candidate équivalents au baseline ;
+        - C{metrics_by_acquisition} : une ligne par image.
     """
     thresholds = as_thresholds(confidence_threshold)
     predictions = add_condition_bins(predictions)
@@ -153,7 +209,15 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
 def write_results(tables: dict[str, pd.DataFrame], config: dict, results_dir: Path,
                   predictions: pd.DataFrame | None = None,
                   ground_truth: pd.DataFrame | None = None) -> Path:
-    """Écrit un CSV par table + config.json (et les tables appariées, sans géométrie)."""
+    """Écrit un CSV par table et le fichier config.json.
+
+    @param tables: résultat de L{evaluate}.
+    @param config: paramètres de l'évaluation, voir L{make_config}.
+    @param results_dir: dossier de sortie, créé si besoin ; les fichiers de même nom sont écrasés.
+    @param predictions: si fournie, écrite sans géométrie dans matched_predictions.csv.
+    @param ground_truth: si fournie, écrite sans géométrie dans matched_ground_truth.csv.
+    @return: C{results_dir}.
+    """
     results_dir.mkdir(parents=True, exist_ok=True)
     tables = dict(tables)
     if predictions is not None:
@@ -169,6 +233,16 @@ def write_results(tables: dict[str, pd.DataFrame], config: dict, results_dir: Pa
 
 def make_config(data_dir: Path, summary: dict, iou_threshold: float,
                 confidence_threshold: float | dict[str, float], n_bootstrap: int, seed: int) -> dict:
+    """Rassemble tout ce qu'il faut pour refaire la même évaluation.
+
+    @param data_dir: dossier du jeu évalué.
+    @param summary: résumé du jeu, voir L{evaluations.data_collect.Dataset.summary}.
+    @param iou_threshold: seuil d'IoU de l'appariement.
+    @param confidence_threshold: seuil commun, ou dict modèle -> seuil.
+    @param n_bootstrap: nombre de tirages du bootstrap.
+    @param seed: graine du générateur aléatoire.
+    @return: dictionnaire sérialisable en JSON, daté en UTC.
+    """
     return {
         "date_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "data_dir": str(data_dir),
@@ -184,9 +258,18 @@ def run_evaluation(data_dir: Path | None = None, results_dir: Path | None = None
                    iou_threshold: float = IOU_THRESHOLD,
                    confidence_threshold: float | dict[str, float] = CONFIDENCE_THRESHOLD,
                    n_bootstrap: int = N_BOOTSTRAP, seed: int = SEED) -> dict:
-    """Évalue baseline et candidate, écrit les résultats dans results_dir et les renvoie.
+    """Évalue baseline et candidate de bout en bout et écrit les résultats sur disque.
 
-    confidence_threshold : seuil commun, ou {"baseline": ..., "candidate": ...}.
+    @param data_dir: dossier du jeu ; None = L{evaluations.data_collect.default_data_dir}.
+    @param results_dir: dossier de sortie ; None = L{default_results_dir}.
+    @param iou_threshold: IoU minimale pour accepter un appariement.
+    @param confidence_threshold: seuil commun, ou C{{"baseline": ..., "candidate": ...}}.
+    @param n_bootstrap: nombre de tirages du bootstrap.
+    @param seed: graine du générateur aléatoire.
+    @return: C{config} et les tables principales (C{overall}, C{by_class}, C{bootstrap}) sous
+        forme de listes de dictionnaires. Les autres tables sont dans les CSV.
+    @raise ValueError: données non conformes.
+    @raise OSError: fichier introuvable ou dossier de sortie non accessible en écriture.
     """
     data_dir = Path(data_dir) if data_dir else default_data_dir()
     results_dir = Path(results_dir) if results_dir else default_results_dir()

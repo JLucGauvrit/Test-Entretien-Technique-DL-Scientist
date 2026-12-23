@@ -1,6 +1,6 @@
 """Chargement du jeu de test : métadonnées (CSV) + détections (GeoJSON).
 
-Un jeu de données est un dossier organisé comme dans la consigne :
+Un jeu de données est un dossier organisé comme dans la consigne::
 
     acquisitions.csv
     ground_truth/<acquisition_id>.geojson
@@ -9,6 +9,16 @@ Un jeu de données est un dossier organisé comme dans la consigne :
 
 Le même code sert pour le dossier data/ fourni et pour une archive .zip
 déposée par un utilisateur (elle est extraite, puis lue de la même façon).
+
+Le module valide les données au chargement : une anomalie qui fausserait les métriques
+(fichier manquant, classe inconnue, score hors bornes) lève une erreur ; une anomalie
+sans gravité est seulement signalée dans L{Dataset.warnings}.
+
+@var SOURCES: les trois sous-dossiers attendus, qui servent aussi de valeurs à la colonne
+    C{source} des tables.
+@var CLASSES: les trois classes de véhicules acceptées.
+@var ACQUISITION_COLUMNS: colonnes obligatoires de acquisitions.csv.
+@var DETECTION_COLUMNS: colonnes de la table des détections construite par L{load_dataset}.
 """
 
 from __future__ import annotations
@@ -32,7 +42,11 @@ DETECTION_COLUMNS = ("acquisition_id", "source", "class", "score", "geometry")
 
 
 def default_data_dir() -> Path:
-    """DATA_DIR si défini (cas Docker : /data), sinon le dossier data/ du dépôt."""
+    """Donne le dossier de données à utiliser quand aucun n'est précisé.
+
+    @return: C{DATA_DIR} si la variable d'environnement est définie (cas Docker : /data),
+        sinon le dossier data/ du dépôt.
+    """
     if "DATA_DIR" in os.environ:
         return Path(os.environ["DATA_DIR"])
     repo_root = Path(__file__).resolve().parents[3]  # backend/app/evaluations/ -> racine
@@ -41,15 +55,35 @@ def default_data_dir() -> Path:
 
 @dataclass
 class Dataset:
+    """Jeu de test chargé en mémoire, tel que renvoyé par L{load_dataset}.
+
+    @ivar acquisitions: une ligne par acquisition (métadonnées de acquisitions.csv). Contient
+        aussi les acquisitions sans aucun objet ni prédiction.
+    @ivar detections: une ligne par polygone, toutes sources confondues, avec les colonnes
+        L{DETECTION_COLUMNS}. Les géométries sont en degrés (WGS84, ordre lon/lat).
+    @ivar warnings: anomalies non bloquantes rencontrées au chargement.
+    """
+
     acquisitions: pd.DataFrame  # une ligne par acquisition (métadonnées)
     detections: pd.DataFrame    # une ligne par polygone, toutes sources confondues
     warnings: list[str] = field(default_factory=list)
 
     def detections_with_metadata(self) -> pd.DataFrame:
-        """Détections enrichies du provider, gsd, neige... (pour découper les résultats)."""
+        """Ajoute à chaque détection les métadonnées de son acquisition.
+
+        Le site sert au bootstrap, le centre à la projection en mètres, et le reste (provider,
+        gsd, neige...) à découper les résultats par sous-groupe.
+
+        @return: une copie de C{detections} avec les colonnes de C{acquisitions} en plus.
+        """
         return self.detections.merge(self.acquisitions, on="acquisition_id", how="left")
 
     def summary(self) -> dict:
+        """Résume le contenu du jeu, pour l'interface et pour config.json.
+
+        @return: dictionnaire sérialisable en JSON avec C{n_acquisitions}, C{n_sites}, C{n_objects}
+            (nombre de polygones par source puis par classe) et C{warnings}.
+        """
         counts = self.detections.groupby(["source", "class"]).size()
         return {
             "n_acquisitions": len(self.acquisitions),
@@ -63,6 +97,14 @@ class Dataset:
 
 
 def load_acquisitions(csv_path: Path) -> pd.DataFrame:
+    """Lit et valide acquisitions.csv.
+
+    @param csv_path: chemin du fichier CSV.
+    @return: une ligne par acquisition, identifiants en texte et C{date} en datetime.
+    @raise ValueError: colonne obligatoire absente, C{acquisition_id} en double ou date qui
+        n'est pas au format AAAA-MM-JJ.
+    @raise OSError: fichier introuvable ou illisible.
+    """
     df = pd.read_csv(csv_path, dtype={"acquisition_id": str, "site_id": str})
     missing = set(ACQUISITION_COLUMNS) - set(df.columns)
     if missing:
@@ -74,7 +116,16 @@ def load_acquisitions(csv_path: Path) -> pd.DataFrame:
 
 
 def load_geojson(path: Path) -> list[dict]:
-    """Une entrée par polygone : class, score (None pour la vérité terrain), geometry."""
+    """Lit et valide un fichier GeoJSON (une acquisition, une source).
+
+    Une collection vide est valide : elle signifie « aucun objet » ou « aucune prédiction ».
+
+    @param path: chemin du fichier .geojson.
+    @return: une entrée par polygone, avec les clés C{class}, C{score} (None pour la vérité
+        terrain) et C{geometry} (polygone shapely en lon/lat).
+    @raise ValueError: JSON invalide, type autre que FeatureCollection, classe inconnue ou
+        géométrie autre que Polygon.
+    """
     with open(path, encoding="utf-8") as f:
         collection = json.load(f)
     if collection.get("type") != "FeatureCollection":
@@ -93,6 +144,18 @@ def load_geojson(path: Path) -> list[dict]:
 
 
 def load_dataset(data_dir: Path | None = None) -> Dataset:
+    """Charge et valide un jeu de données complet.
+
+    Un fichier présent sur le disque mais absent du CSV est ignoré avec un avertissement ;
+    les polygones invalides sont gardés et signalés (ils sont réparés à la projection, voir
+    L{evaluations.matching.to_meters}).
+
+    @param data_dir: dossier du jeu ; None = L{default_data_dir}.
+    @return: le jeu chargé.
+    @raise ValueError: contenu non conforme, fichier GeoJSON manquant pour une acquisition,
+        ou score absent ou hors de [0, 1] dans les prédictions.
+    @raise OSError: acquisitions.csv introuvable.
+    """
     data_dir = Path(data_dir) if data_dir else default_data_dir()
     acquisitions = load_acquisitions(data_dir / "acquisitions.csv")
     expected_ids = set(acquisitions["acquisition_id"])
@@ -130,7 +193,18 @@ def load_dataset(data_dir: Path | None = None) -> Dataset:
 
 
 def extract_zip(zip_path: Path, target_dir: Path) -> Path:
-    """Extrait une archive déposée et renvoie le dossier qui contient acquisitions.csv."""
+    """Extrait une archive déposée et localise le jeu de données qu'elle contient.
+
+    Les fichiers peuvent être à la racine de l'archive ou dans un sous-dossier. Les dossiers
+    __MACOSX ajoutés par macOS sont ignorés.
+
+    @param zip_path: archive .zip à extraire.
+    @param target_dir: dossier de destination.
+    @return: le dossier qui contient acquisitions.csv.
+    @raise ValueError: chemin qui sort du dossier cible (attaque « zip slip »), ou archive qui
+        ne contient pas exactement un acquisitions.csv.
+    @raise zipfile.BadZipFile: le fichier n'est pas une archive .zip lisible.
+    """
     target_dir = target_dir.resolve()
     with zipfile.ZipFile(zip_path) as archive:
         for member in archive.namelist():

@@ -5,11 +5,15 @@ seuil (0,5) mélange un vrai gain de détection et un simple décalage des score
 chaque version livrée a SON seuil chez le client. On fixe donc le baseline à son seuil
 de production et on cherche le seuil du candidate qui égalise un critère opérationnel :
 
-- same_fp        : même charge analyste (autant de fausses alertes que le baseline),
-                   on regarde alors le rappel gagné ou perdu ;
-- same_precision : même précision, idem ;
-- same_recall    : même rappel, on regarde alors les fausses alertes économisées ;
-- same_threshold : même seuil numérique (la comparaison du collègue), pour référence.
+    - C{same_fp} : même charge analyste (autant de fausses alertes que le baseline),
+      on regarde alors le rappel gagné ou perdu ;
+    - C{same_precision} : même précision, idem ;
+    - C{same_recall} : même rappel, on regarde alors les fausses alertes économisées ;
+    - C{same_threshold} : même seuil numérique (la comparaison du collègue), pour référence.
+
+@var FINE_THRESHOLDS: grille de seuils de 0,01 à 0,99 par pas de 0,01.
+@var ALL_CLASSES: valeur de la colonne C{class} pour les lignes toutes classes confondues.
+@var CRITERIA: les critères ci-dessus, dans l'ordre d'affichage.
 """
 
 import numpy as np
@@ -24,7 +28,13 @@ CRITERIA = ("same_threshold", "same_fp", "same_precision", "same_recall")
 
 def threshold_curves(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                      thresholds=FINE_THRESHOLDS) -> pd.DataFrame:
-    """Métriques par seuil, par source et par classe, plus une classe "all" (toutes classes)."""
+    """Métriques par seuil, par source et par classe, plus une classe "all" (toutes classes).
+
+    @param predictions: table des prédictions appariées.
+    @param ground_truth: table de vérité terrain appariée.
+    @param thresholds: grille de seuils de confiance.
+    @return: table de L{evaluations.metrics.metrics_by_threshold}, lignes "all" en premier.
+    """
     by_class = metrics_by_threshold(predictions, ground_truth, thresholds, by=("source", "class"))
     overall = metrics_by_threshold(predictions, ground_truth, thresholds, by=("source",))
     overall.insert(1, "class", ALL_CLASSES)
@@ -32,16 +42,32 @@ def threshold_curves(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
 
 
 def _nearest(index: pd.Index, value: float) -> float:
+    """Valeur de la grille la plus proche d'une valeur donnée.
+
+    @param index: grille de seuils.
+    @param value: valeur cherchée.
+    @return: le seuil de C{index} le plus proche de C{value}.
+    """
     return float(index[np.abs(np.asarray(index) - value).argmin()])
 
 
 def equivalent_thresholds(curves: pd.DataFrame, reference_threshold: float,
                           reference: str = "baseline", other: str = "candidate") -> pd.DataFrame:
-    """Pour chaque classe et chaque critère, seuil de `other` qui égale `reference`.
+    """Pour chaque classe et chaque critère, seuil de C{other} qui égale C{reference}.
 
-    `curves` vient de threshold_curves. Les seuils sont pris sur sa grille : le seuil de
-    référence est arrondi au plus proche. threshold vaut NaN si aucun seuil de la grille
-    ne satisfait le critère (ex. le candidate n'atteint jamais le rappel du baseline).
+    Le critère est une contrainte à respecter (« pas plus de FP », « au moins autant de
+    rappel »...). Parmi les seuils qui la respectent, on garde le plus favorable : le plus bas
+    pour C{same_fp} et C{same_precision} (rappel maximal), le plus haut pour C{same_recall}
+    (fausses alertes minimales).
+
+    @param curves: résultat de L{threshold_curves}. Les seuils sont pris sur sa grille.
+    @param reference_threshold: seuil du modèle de référence, arrondi au plus proche sur la grille.
+    @param reference: modèle dont le seuil est fixé.
+    @param other: modèle dont on cherche le seuil.
+    @return: une ligne par classe et par critère, avec C{reference_threshold}, C{threshold}, et
+        pour C{recall}, C{precision}, C{tp} et C{fp} la valeur de C{other} et celle de la
+        référence (suffixe C{_reference}). C{threshold} vaut NaN si aucun seuil de la grille ne
+        satisfait le critère (ex. le candidate n'atteint jamais le rappel du baseline).
     """
     rows = []
     for cls, table in curves.groupby("class", sort=False):
@@ -79,6 +105,11 @@ def score_histograms(predictions: pd.DataFrame, bin_width: float = 0.02) -> pd.D
 
     Montre où chaque modèle place ses vrais et faux positifs : un décalage global des
     scores entre deux modèles explique qu'un même seuil n'ait pas le même effet.
+
+    @param predictions: table des prédictions appariées, sans filtre sur le score.
+    @param bin_width: largeur d'un intervalle de score.
+    @return: colonnes C{source}, C{class}, C{status}, C{bin_start} (borne basse de l'intervalle)
+        et C{count}. Les intervalles vides ne sont pas présents.
     """
     edges = np.round(np.arange(0.0, 1.0 + bin_width, bin_width), 4)
     table = predictions.assign(

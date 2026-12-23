@@ -1,0 +1,12 @@
+"""Package d'évaluation réutilisable : compare un modèle candidate au baseline de production.
+
+Il ne dépend ni de l'API ni de l'interface. Les modules s'enchaînent dans cet ordre :
+
+    1. L{evaluations.data_collect} : lit et valide les fichiers (CSV + GeoJSON) ;
+    2. L{evaluations.matching} : apparie chaque prédiction avec un objet de vérité terrain ;
+    3. L{evaluations.metrics} : compte TP / FP / FN et calcule rappel et précision ;
+    4. L{evaluations.operating_points} : cherche à quel seuil comparer les deux modèles ;
+    5. L{evaluations.uncertainty} : donne l'intervalle de confiance des différences.
+
+L'enchaînement complet est fait par L{run_evaluation.run_evaluation}.
+"""

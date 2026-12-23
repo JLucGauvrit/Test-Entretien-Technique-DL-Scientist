@@ -2,9 +2,16 @@
 
 Pourquoi par site : les acquisitions d'un même site ne sont pas indépendantes, donc on
 rééchantillonne des sites entiers (avec remise), pas des images ni des objets.
+
 Pourquoi apparié : baseline et candidate sont évalués sur les MÊMES sites tirés, ce qui
 donne l'incertitude de la différence, et non celle de chaque modèle séparément.
+
 La graine est fixe : même entrée, même résultat.
+
+@var N_BOOTSTRAP: nombre de tirages par défaut.
+@var SEED: graine du générateur aléatoire par défaut.
+@var ALPHA: risque de l'intervalle (0,05 = intervalle à 95 %).
+@var COUNTS: comptes additionnés par site, dans l'ordre des colonnes des tableaux numpy.
 """
 
 import numpy as np
@@ -19,14 +26,29 @@ COUNTS = ["tp", "fp", "found", "n_gt"]
 
 
 def _counts_by_site(predictions, ground_truth, threshold, source, sites) -> np.ndarray:
-    """Tableau (n_sites, 4) des comptes tp, fp, found, n_gt d'un modèle, un site par ligne."""
+    """Comptes d'un modèle, un site par ligne.
+
+    Le rappel et la précision d'un tirage se calculent sur des comptes additionnés : garder
+    les comptes par site évite de reparcourir les détections à chaque tirage.
+
+    @param predictions: table des prédictions appariées.
+    @param ground_truth: table de vérité terrain appariée.
+    @param threshold: seuil commun ou dict source -> seuil.
+    @param source: modèle voulu, C{baseline} ou C{candidate}.
+    @param sites: sites à renvoyer, dans cet ordre.
+    @return: tableau (n_sites, 4) des comptes L{COUNTS} ; un site sans donnée vaut 0 partout.
+    """
     per_site = metrics_at_threshold(predictions, ground_truth, threshold, by=["site_id", "source"])
     one = per_site[per_site["source"] == source].set_index("site_id")
     return one.reindex(sites)[COUNTS].fillna(0).to_numpy(dtype=float)
 
 
 def _recall_precision(sums: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Rappel et précision à partir de comptes sommés (n_tirages, 4) ou (4,)."""
+    """Rappel et précision à partir de comptes déjà additionnés.
+
+    @param sums: tableau (n_tirages, 4) ou (4,), dans l'ordre de L{COUNTS}.
+    @return: C{(rappel, précision)}. Une valeur de dénominateur nul vaut NaN.
+    """
     tp, fp, found, n_gt = (sums[..., i] for i in range(4))
     with np.errstate(divide="ignore", invalid="ignore"):
         return found / n_gt, tp / (tp + fp)
@@ -37,9 +59,21 @@ def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                          n_bootstrap: int = N_BOOTSTRAP, seed: int = SEED) -> pd.DataFrame:
     """Rappel et précision de chaque modèle et de la différence, avec intervalle à 95 %.
 
-    cls : restreint à une classe (ex. "vehicle-launcher"), None = toutes les classes.
-    Colonnes : metric, baseline, candidate, delta, delta_low, delta_high, p_delta_positive
-    (p_delta_positive = part des tirages où le candidate est meilleur).
+    L'intervalle est celui des percentiles de la différence sur les tirages. S'il ne contient
+    pas 0, la différence n'est pas expliquée par le seul choix des sites.
+
+    @param predictions: table des prédictions appariées.
+    @param ground_truth: table de vérité terrain appariée.
+    @param threshold: seuil commun ou dict source -> seuil.
+    @param cls: restreint à une classe (ex. "vehicle-launcher") ; None = toutes les classes.
+    @param n_bootstrap: nombre de tirages.
+    @param seed: graine du générateur aléatoire.
+    @return: une ligne par métrique (C{recall}, C{precision}) avec les colonnes :
+
+        - C{baseline}, C{candidate}, C{delta} : valeurs observées sur le jeu complet ;
+        - C{delta_low}, C{delta_high} : bornes de l'intervalle, tirages non définis ignorés ;
+        - C{p_delta_positive} : part des tirages où le candidate est meilleur. Un tirage où la
+          métrique n'est pas définie (NaN) compte comme « pas meilleur ».
     """
     if cls is not None:
         predictions = predictions[predictions["class"] == cls]
@@ -54,6 +88,8 @@ def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     rng = np.random.default_rng(seed)
     draws = rng.integers(0, len(sites), size=(n_bootstrap, len(sites)))  # sites tirés avec remise
 
+    # Valeurs observées, puis une valeur par tirage : base[draws] est de forme
+    # (n_bootstrap, n_sites, 4), on additionne sur les sites.
     base_obs = _recall_precision(base.sum(axis=0))
     cand_obs = _recall_precision(cand.sum(axis=0))
     base_boot = _recall_precision(base[draws].sum(axis=1))

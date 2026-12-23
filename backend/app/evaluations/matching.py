@@ -1,4 +1,25 @@
-"""Appariement des prédictions avec la vérité terrain."""
+"""Appariement des prédictions avec la vérité terrain.
+
+Pour savoir si une prédiction est correcte, on cherche l'objet réel qu'elle recouvre.
+Le recouvrement est mesuré par l'IoU (intersection sur union), calculée en mètres.
+
+Règles d'appariement :
+
+    - une prédiction ne peut être appariée qu'à un objet de la même acquisition et de la
+      même classe : un véhicule bien localisé mais mal classé compte comme un FP pour la
+      classe prédite et un FN pour la vraie classe ;
+    - chaque objet est apparié au plus une fois : une deuxième détection du même véhicule
+      est un FP ;
+    - les prédictions sont traitées du score le plus haut au plus bas (appariement glouton).
+
+L'appariement est fait une seule fois, sans seuil de confiance : le seuil est appliqué
+ensuite, dans L{evaluations.metrics}.
+
+@var IOU_THRESHOLD: IoU minimale par défaut pour accepter un appariement.
+@var M_PER_DEG_LAT: mètres par degré de latitude.
+@var M_PER_DEG_LON: mètres par degré de longitude à l'équateur (à multiplier par le cosinus
+    de la latitude ailleurs).
+"""
 
 import math
 
@@ -16,9 +37,20 @@ M_PER_DEG_LAT = 110_540      # mètres par degré de latitude
 M_PER_DEG_LON = 111_320      # mètres par degré de longitude à l'équateur
 
 def to_meters(polygon: Polygon, lon0: float, lat0: float) -> Polygon:
-    """Projette un polygone lon/lat en mètres, autour du centre (lon0, lat0)."""
+    """Projette un polygone lon/lat en mètres, autour du centre (lon0, lat0).
+
+    Un degré de longitude est plus court loin de l'équateur : sans projection, les surfaces
+    seraient déformées. L'approximation locale (plan tangent) suffit à l'échelle d'un site.
+
+    @param polygon: polygone en degrés (WGS84, ordre lon/lat).
+    @param lon0: longitude du centre de l'acquisition, en degrés.
+    @param lat0: latitude du centre de l'acquisition, en degrés.
+    @return: géométrie en mètres, origine au centre. Un polygone invalide est réparé, ce qui
+        peut donner un MultiPolygon.
+    """
 
     def f(lon, lat):
+        """Convertit des coordonnées en degrés en décalages (est, nord) en mètres."""
         return (lon - lon0) * m_per_deg_lon, (lat - lat0) * M_PER_DEG_LAT
 
     m_per_deg_lon = M_PER_DEG_LON * math.cos(math.radians(lat0))
@@ -27,7 +59,12 @@ def to_meters(polygon: Polygon, lon0: float, lat0: float) -> Polygon:
 
 
 def iou(a: Polygon, b: Polygon) -> float:
-    """Intersection sur union de deux polygones (en mètres)."""
+    """Intersection sur union de deux polygones.
+
+    @param a: premier polygone, en mètres.
+    @param b: second polygone, dans le même repère.
+    @return: valeur entre 0 (disjoints) et 1 (identiques) ; 0 si les deux polygones sont vides.
+    """
     intersection = a.intersection(b).area
     union = a.union(b).area
 
@@ -40,10 +77,24 @@ def iou(a: Polygon, b: Polygon) -> float:
 
 def match_group(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                 iou_threshold: float) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Appariement glouton pour UNE acquisition, UNE source, UNE classe."""
+    """Appariement glouton pour UNE acquisition, UNE source, UNE classe.
+
+    Chaque prédiction, de la plus sûre à la moins sûre, prend l'objet encore libre avec lequel
+    son IoU est la plus grande, à condition d'atteindre C{iou_threshold}.
+
+    @param predictions: prédictions du groupe (colonnes C{score} et C{geometry} en mètres).
+    @param ground_truth: objets réels du groupe (colonne C{geometry} en mètres).
+    @param iou_threshold: IoU minimale pour accepter l'appariement.
+    @return: deux tables :
+
+        - les prédictions triées par score décroissant, avec C{iou} (meilleure IoU parmi les
+          objets encore libres) et C{is_tp} (True si appariée) ;
+        - la vérité terrain avec C{matched_score}, score de la prédiction appariée (NaN si
+          l'objet n'est jamais détecté).
+    """
     predictions = predictions.sort_values("score", ascending=False)
     ground_truth_geo = list(ground_truth["geometry"])
-    taken = set()
+    taken = set()  # indices des objets déjà appariés
 
     ground_truth_scores = [float("nan")] * len(ground_truth_geo)
     iou_scores, is_tp = [], []
@@ -76,7 +127,17 @@ def match_group(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
 
 def match_dataset(dataset: Dataset,
                   iou_threshold: float = IOU_THRESHOLD) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Apparie tout le jeu de données et renvoie (table_predictions, table_verite_terrain)."""
+    """Apparie tout le jeu de données, pour le baseline puis pour le candidate.
+
+    C'est l'étape lente de l'évaluation.
+
+    @param dataset: jeu chargé par L{evaluations.data_collect.load_dataset}.
+    @param iou_threshold: IoU minimale pour accepter un appariement.
+    @return: C{(table_predictions, table_verite_terrain)}, au format de L{match_group} avec les
+        métadonnées d'acquisition en plus. Chaque objet réel apparaît DEUX fois dans la
+        seconde table, une par modèle : la colonne C{source} y vaut le modèle évalué, et non
+        C{ground_truth}.
+    """
     df = dataset.detections_with_metadata()
     df["geometry"] = [to_meters(g, lon, lat)
                       for g, lon, lat in zip(df["geometry"], df["center_lon"], df["center_lat"])]
@@ -87,6 +148,7 @@ def match_dataset(dataset: Dataset,
         preds_all = df[df["source"] == source]
         keys = set(zip(gt_all["acquisition_id"], gt_all["class"])) | \
                set(zip(preds_all["acquisition_id"], preds_all["class"]))
+        # Union des deux : un groupe sans prédiction donne des FN, sans objet des FP
         for acq, cls in sorted(keys):
             p = preds_all[(preds_all["acquisition_id"] == acq) & (preds_all["class"] == cls)]
             g = gt_all[(gt_all["acquisition_id"] == acq) & (gt_all["class"] == cls)]

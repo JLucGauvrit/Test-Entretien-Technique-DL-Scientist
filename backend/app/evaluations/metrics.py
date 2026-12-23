@@ -1,10 +1,16 @@
-"""Métriques de détection à partir des tables produites par matching.match_dataset.
+"""Métriques de détection à partir des tables produites par L{evaluations.matching.match_dataset}.
 
-Rappel : un objet de vérité terrain est « trouvé » au seuil t si la prédiction qui lui
-est appariée a un score >= t (colonne matched_score).
-Précision : parmi les prédictions de score >= t, part de celles qui sont des TP (is_tp).
+    - Rappel : un objet de vérité terrain est « trouvé » au seuil t si la prédiction qui lui
+      est appariée a un score >= t (colonne C{matched_score}).
+    - Précision : parmi les prédictions de score >= t, part de celles qui sont des TP
+      (colonne C{is_tp}).
+
 Comme l'appariement est fait du score le plus haut au plus bas, ces deux calculs sont
-exactement ceux qu'on obtiendrait en réappariant seulement les prédictions >= t.
+exactement ceux qu'on obtiendrait en réappariant seulement les prédictions >= t. On peut
+donc tester tous les seuils sans refaire l'appariement.
+
+@var DEFAULT_BY: regroupement par défaut, par modèle et par classe.
+@var DEFAULT_THRESHOLDS: seuils de confiance de 0,05 à 0,95 par pas de 0,05.
 """
 
 import numpy as np
@@ -15,7 +21,13 @@ DEFAULT_THRESHOLDS = tuple(np.round(np.arange(0.05, 1.0, 0.05), 2))
 
 
 def _per_row_threshold(table: pd.DataFrame, threshold: float | dict[str, float]):
-    """Seuil unique, ou un seuil par modèle ({"baseline": 0.5, "candidate": 0.7})."""
+    """Donne le seuil à appliquer à chaque ligne d'une table.
+
+    @param table: table avec une colonne C{source}.
+    @param threshold: seuil unique, ou un seuil par modèle, par exemple
+        C{{"baseline": 0.5, "candidate": 0.7}}.
+    @return: le seuil unique tel quel, ou une Series alignée sur C{table}.
+    """
     if isinstance(threshold, dict):
         return table["source"].map(threshold).astype(float)
     return threshold
@@ -23,13 +35,18 @@ def _per_row_threshold(table: pd.DataFrame, threshold: float | dict[str, float])
 
 def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                          threshold: float | dict[str, float], by=DEFAULT_BY) -> pd.DataFrame:
-    """TP, FP, FN, rappel et précision à un seuil de confiance, pour chaque groupe de `by`.
+    """TP, FP, FN, rappel et précision à un seuil de confiance, pour chaque groupe de C{by}.
 
-    `threshold` : un seuil commun, ou un dict source -> seuil. Chaque version livrée a son
-    propre seuil chez le client, donc on doit pouvoir comparer les modèles à des seuils
-    différents (ex. à charge analyste égale).
-    `by` peut contenir n'importe quelle colonne commune aux deux tables :
-    source, class, site_id, provider, satellite, snow_cover_pct...
+    @param predictions: table des prédictions appariées.
+    @param ground_truth: table de vérité terrain appariée (une ligne par objet et par modèle).
+    @param threshold: un seuil commun, ou un dict source -> seuil. Chaque version livrée a son
+        propre seuil chez le client, donc on doit pouvoir comparer les modèles à des seuils
+        différents (ex. à charge analyste égale).
+    @param by: colonnes de regroupement, communes aux deux tables : source, class, site_id,
+        provider, satellite, snow_cover_pct...
+    @return: une ligne par groupe avec C{n_gt} (objets réels), C{found} (objets trouvés), C{tp},
+        C{fp}, C{fn}, C{recall} et C{precision}. Une métrique dont le dénominateur est nul
+        (aucun objet, ou aucune prédiction gardée) vaut NaN, pas 0.
     """
     by = list(by)
     kept = predictions[predictions["score"] >= _per_row_threshold(predictions, threshold)]
@@ -51,7 +68,15 @@ def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
 
 def metrics_by_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                          thresholds=DEFAULT_THRESHOLDS, by=DEFAULT_BY) -> pd.DataFrame:
-    """Mêmes métriques pour une série de seuils (courbes rappel / précision)."""
+    """Mêmes métriques pour une série de seuils (courbes rappel / précision).
+
+    @param predictions: table des prédictions appariées.
+    @param ground_truth: table de vérité terrain appariée.
+    @param thresholds: seuils de confiance à évaluer, communs aux deux modèles.
+    @param by: colonnes de regroupement, voir L{metrics_at_threshold}.
+    @return: les tables de L{metrics_at_threshold} mises bout à bout, avec une colonne
+        C{threshold} en plus.
+    """
     tables = [metrics_at_threshold(predictions, ground_truth, t, by).assign(threshold=t)
               for t in thresholds]
     return pd.concat(tables, ignore_index=True)
@@ -60,7 +85,11 @@ def metrics_by_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
 def compare_models(table: pd.DataFrame, keys=("class", "threshold")) -> pd.DataFrame:
     """Met baseline et candidate côte à côte et calcule la différence candidate - baseline.
 
-    `table` vient de metrics_at_threshold / metrics_by_threshold (avec la colonne source).
+    @param table: résultat de L{metrics_at_threshold} ou L{metrics_by_threshold}, avec la
+        colonne C{source}.
+    @param keys: colonnes qui identifient une ligne de comparaison.
+    @return: une ligne par combinaison de C{keys}, avec les colonnes C{_baseline}, C{_candidate}
+        et C{_delta} pour le rappel et la précision. Un delta positif est en faveur du candidate.
     """
     keys = list(keys)
     wide = table.pivot_table(index=keys, columns="source", values=["recall", "precision"])

@@ -90,6 +90,20 @@ docker compose up --build --watch
 `data/` est monté en lecture seule sur `/data` (`DATA_DIR`), `results/` sur `/results` (`RESULTS_DIR`).
 Avec `--watch`, les modifications de `backend/app` et `frontend/app` sont synchronisées à chaud ; un changement de `requirements.txt` déclenche un rebuild.
 
+## Documentation du code
+
+Les docstrings du backend sont au format Epytext (`@param`, `@return`, `@raise`, `L{lien}`) et
+converties en site HTML par [pydoctor](https://pydoctor.readthedocs.io) (configuration : `pydoctor.ini`).
+Depuis la racine du dépôt :
+
+```bash
+pip install -r backend/requirements-docs.txt
+pydoctor
+```
+
+Ouvrir ensuite `docs/api/index.html` (dossier généré, non versionné). Dans les routes FastAPI,
+`\f` sépare le texte affiché dans Swagger des champs réservés à cette documentation.
+
 ## CI/CD
 
 Workflow : [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)

@@ -1,9 +1,20 @@
 """API d'évaluation baseline vs candidate.
 
-Tout le calcul est dans le package evaluations/ et dans run_evaluation.evaluate ; l'API
-ne fait que choisir le jeu de données, garder en cache l'appariement (workspace.py) et
+Tout le calcul est dans le package L{evaluations} et dans L{run_evaluation.evaluate} ; l'API
+ne fait que choisir le jeu de données, garder en cache l'appariement (L{workspace}) et
 mettre les tables en JSON. Une évaluation lancée par POST /evaluations est aussi écrite
 sur disque (RESULTS_DIR/evaluations/<id>/), téléchargeable en .zip.
+
+Codes d'erreur : 400 (mauvais type de fichier), 404 (identifiant inconnu), 422 (paramètre
+ou données non conformes).
+
+Dans les docstrings des routes, le caractère C{\\f} marque la fin du texte repris par
+Swagger (/docs) : les champs C{@param} qui suivent ne servent qu'à cette documentation.
+
+@var log: journal d'uvicorn.
+@var _EVALUATION_ID: forme acceptée pour un identifiant d'évaluation (sans point, donc sans ../).
+@var RESPONSE_TABLES: tables renvoyées en JSON par L{create_evaluation}.
+@var app: application FastAPI, lancée par C{uvicorn main:app}.
 """
 
 import json
@@ -34,7 +45,10 @@ RESPONSE_TABLES = ("metrics_overall", "metrics_by_class", "metrics_by_slice", "b
 
 
 def _warm_up() -> None:
-    """Calcule l'appariement du jeu fourni dès le démarrage (≈ 45 s), sans bloquer l'API."""
+    """Calcule l'appariement du jeu fourni dès le démarrage (≈ 45 s), sans bloquer l'API.
+
+    Un échec (par exemple si data/ est absent) est seulement journalisé.
+    """
     try:
         workspace.get_matched(workspace.DEFAULT_ID, IOU_THRESHOLD)
         log.info("Appariement du jeu par défaut prêt (IoU %s)", IOU_THRESHOLD)
@@ -44,6 +58,10 @@ def _warm_up() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    """Cycle de vie de l'application : lance L{_warm_up} dans un thread au démarrage.
+
+    @param _: application FastAPI (non utilisée).
+    """
     threading.Thread(target=_warm_up, daemon=True).start()
     yield
 
@@ -52,11 +70,21 @@ app = FastAPI(title="Detector evaluation API", lifespan=lifespan)
 
 
 def records(table: pd.DataFrame) -> list[dict]:
-    """DataFrame -> liste de dicts JSON (NaN -> null, dates ISO)."""
+    """Convertit une table en données sérialisables en JSON.
+
+    @param table: table à convertir.
+    @return: un dictionnaire par ligne (NaN -> null, dates au format ISO).
+    """
     return json.loads(table.to_json(orient="records", date_format="iso", force_ascii=False))
 
 
 def _dataset_or_404(dataset_id: str):
+    """Charge un jeu de données et traduit les erreurs en réponses HTTP.
+
+    @param dataset_id: identifiant du jeu.
+    @return: le jeu chargé (L{evaluations.data_collect.Dataset}).
+    @raise HTTPException: 404 si le jeu est inconnu, 422 si ses données ne sont pas conformes.
+    """
     try:
         return workspace.get_dataset(dataset_id)
     except workspace.UnknownDataset:
@@ -66,6 +94,14 @@ def _dataset_or_404(dataset_id: str):
 
 
 def _matched_or_404(dataset_id: str, iou_threshold: float) -> workspace.Matched:
+    """Renvoie l'appariement d'un jeu (calculé ou en cache), avec les mêmes erreurs HTTP que
+    L{_dataset_or_404}.
+
+    @param dataset_id: identifiant du jeu.
+    @param iou_threshold: seuil d'IoU de l'appariement.
+    @return: tables appariées, courbes et histogrammes.
+    @raise HTTPException: 404 si le jeu est inconnu, 422 si ses données ne sont pas conformes.
+    """
     _dataset_or_404(dataset_id)
     return workspace.get_matched(dataset_id, iou_threshold)
 
@@ -74,18 +110,30 @@ def _matched_or_404(dataset_id: str, iou_threshold: float) -> workspace.Matched:
 
 @app.get("/health")
 def health() -> dict:
+    """Indique que l'API répond (utilisé par les smoke tests de la CI).
+    \f
+    @return: C{{"status": "ok"}}.
+    """
     return {"status": "ok"}
 
 
 @app.get("/datasets")
 def list_datasets() -> list[dict]:
-    """Jeux disponibles ; matched_iou = seuils d'IoU dont l'appariement est déjà en cache."""
+    """Jeux disponibles ; matched_iou = seuils d'IoU dont l'appariement est déjà en cache.
+    \f
+    @return: voir L{workspace.list_datasets}.
+    """
     return workspace.list_datasets()
 
 
 @app.post("/datasets")
 def upload_dataset(file: UploadFile) -> dict:
-    """Reçoit un .zip au format de data/, le valide et renvoie son identifiant et son résumé."""
+    """Reçoit un .zip au format de data/, le valide et renvoie son identifiant et son résumé.
+    \f
+    @param file: archive envoyée en multipart.
+    @return: C{dataset_id} et les champs du résumé du jeu.
+    @raise HTTPException: 400 si l'extension n'est pas .zip, 422 si le contenu n'est pas conforme.
+    """
     if not (file.filename or "").lower().endswith(".zip"):
         raise HTTPException(400, "Envoyer une archive .zip au même format que data/")
     try:
@@ -97,13 +145,21 @@ def upload_dataset(file: UploadFile) -> dict:
 
 @app.get("/datasets/{dataset_id}/summary")
 def dataset_summary(dataset_id: str) -> dict:
-    """Nombre d'acquisitions, de sites, d'objets par source et classe, avertissements."""
+    """Nombre d'acquisitions, de sites, d'objets par source et classe, avertissements.
+    \f
+    @param dataset_id: identifiant du jeu, C{default} pour le jeu fourni.
+    @return: voir L{evaluations.data_collect.Dataset.summary}.
+    """
     return _dataset_or_404(dataset_id).summary()
 
 
 @app.get("/datasets/{dataset_id}/acquisitions")
 def dataset_acquisitions(dataset_id: str) -> list[dict]:
-    """Métadonnées des acquisitions (acquisitions.csv)."""
+    """Métadonnées des acquisitions (acquisitions.csv).
+    \f
+    @param dataset_id: identifiant du jeu, C{default} pour le jeu fourni.
+    @return: un dictionnaire par acquisition.
+    """
     return records(_dataset_or_404(dataset_id).acquisitions)
 
 
@@ -111,7 +167,12 @@ def dataset_acquisitions(dataset_id: str) -> list[dict]:
 def threshold_curves(dataset_id: str,
                      iou_threshold: float = Query(IOU_THRESHOLD, gt=0, le=1)) -> dict:
     """Rappel, précision, TP, FP par seuil de confiance (pas de 0,01), par modèle et classe,
-    et histogrammes des scores des TP / FP. Ne dépend que du seuil d'IoU."""
+    et histogrammes des scores des TP / FP. Ne dépend que du seuil d'IoU.
+    \f
+    @param dataset_id: identifiant du jeu, C{default} pour le jeu fourni.
+    @param iou_threshold: seuil d'IoU de l'appariement.
+    @return: C{n_acquisitions}, C{curves} et C{score_histograms}.
+    """
     matched = _matched_or_404(dataset_id, iou_threshold)
     return {"n_acquisitions": len(matched.dataset.acquisitions),
             "curves": records(matched.curves),
@@ -119,7 +180,12 @@ def threshold_curves(dataset_id: str,
 
 
 def _rings(geometry) -> list[list[list[float]]]:
-    """Contours extérieurs d'un (Multi)Polygon, arrondis au cm."""
+    """Contours extérieurs d'un (Multi)Polygon, arrondis au cm.
+
+    @param geometry: géométrie shapely en mètres.
+    @return: une liste de points [x, y] par polygone non vide ; les autres types de géométrie
+        (issus de la réparation d'un polygone invalide) sont ignorés.
+    """
     parts = getattr(geometry, "geoms", [geometry])
     return [[[round(x, 2), round(y, 2)] for x, y in part.exterior.coords]
             for part in parts if part.geom_type == "Polygon" and not part.is_empty]
@@ -131,7 +197,17 @@ def acquisition_detections(dataset_id: str, acquisition_id: str,
                            baseline_threshold: float = Query(CONFIDENCE_THRESHOLD, ge=0, le=1),
                            candidate_threshold: float = Query(CONFIDENCE_THRESHOLD, ge=0, le=1)) -> dict:
     """Objets et prédictions d'une acquisition, en mètres autour du centre du site, avec leur
-    statut à ces seuils : objets found / missed, prédictions TP / FP / below (sous le seuil)."""
+    statut à ces seuils : objets found / missed, prédictions TP / FP / below (sous le seuil).
+    \f
+    @param dataset_id: identifiant du jeu, C{default} pour le jeu fourni.
+    @param acquisition_id: identifiant de l'acquisition.
+    @param iou_threshold: seuil d'IoU de l'appariement.
+    @param baseline_threshold: seuil de confiance du baseline.
+    @param candidate_threshold: seuil de confiance du candidate.
+    @return: C{acquisition} (métadonnées), C{thresholds}, puis pour chaque modèle les listes
+        C{ground_truth} et C{predictions}.
+    @raise HTTPException: 404 si le jeu ou l'acquisition est inconnu.
+    """
     matched = _matched_or_404(dataset_id, iou_threshold)
     acquisitions = matched.dataset.acquisitions
     meta = acquisitions[acquisitions["acquisition_id"] == acquisition_id]
@@ -165,6 +241,16 @@ def acquisition_detections(dataset_id: str, acquisition_id: str,
 # --- évaluations -----------------------------------------------------------------------
 
 class EvaluationRequest(BaseModel):
+    """Paramètres d'une évaluation (corps JSON de POST /evaluations).
+    \f
+    @ivar dataset_id: identifiant du jeu à évaluer.
+    @ivar iou_threshold: IoU minimale pour accepter un appariement.
+    @ivar baseline_threshold: seuil de confiance du baseline.
+    @ivar candidate_threshold: seuil de confiance du candidate.
+    @ivar n_bootstrap: nombre de tirages du bootstrap.
+    @ivar seed: graine du générateur aléatoire.
+    """
+
     dataset_id: str = workspace.DEFAULT_ID
     iou_threshold: float = Field(IOU_THRESHOLD, gt=0, le=1)
     baseline_threshold: float = Field(CONFIDENCE_THRESHOLD, ge=0, le=1)
@@ -174,6 +260,10 @@ class EvaluationRequest(BaseModel):
 
 
 def _evaluations_dir():
+    """Dossier des évaluations lancées par l'API.
+
+    @return: le sous-dossier evaluations/ de L{run_evaluation.default_results_dir}.
+    """
     return default_results_dir() / "evaluations"
 
 
@@ -181,7 +271,12 @@ def _evaluations_dir():
 def create_evaluation(request: EvaluationRequest) -> dict:
     """Évaluation complète : métriques aux seuils choisis (un par modèle), différences avec
     intervalle à 95 % (bootstrap par site), sous-groupes, points de fonctionnement
-    équivalents et table par acquisition. Résultats écrits sur disque."""
+    équivalents et table par acquisition. Résultats écrits sur disque.
+    \f
+    @param request: paramètres de l'évaluation.
+    @return: C{evaluation_id}, C{config} et les tables L{RESPONSE_TABLES}.
+    @raise HTTPException: 404 si le jeu est inconnu, 422 si ses données ne sont pas conformes.
+    """
     matched = _matched_or_404(request.dataset_id, request.iou_threshold)
     thresholds = {"baseline": request.baseline_threshold, "candidate": request.candidate_threshold}
     tables = evaluate(matched.predictions, matched.ground_truth, matched.dataset.acquisitions,
@@ -200,7 +295,10 @@ def create_evaluation(request: EvaluationRequest) -> dict:
 
 @app.get("/evaluations")
 def list_evaluations() -> list[dict]:
-    """Évaluations déjà lancées (contenu de leur config.json), de la plus récente à la plus ancienne."""
+    """Évaluations déjà lancées (contenu de leur config.json), de la plus récente à la plus ancienne.
+    \f
+    @return: une configuration par évaluation, liste vide s'il n'y en a aucune.
+    """
     root = _evaluations_dir()
     if not root.is_dir():
         return []
@@ -210,7 +308,14 @@ def list_evaluations() -> list[dict]:
 
 @app.get("/evaluations/{evaluation_id}/archive")
 def evaluation_archive(evaluation_id: str) -> FileResponse:
-    """Tous les CSV et le config.json d'une évaluation, en .zip."""
+    """Tous les CSV et le config.json d'une évaluation, en .zip.
+    \f
+    L'archive est créée à la première demande, puis réutilisée.
+
+    @param evaluation_id: identifiant renvoyé par L{create_evaluation}.
+    @return: le fichier .zip.
+    @raise HTTPException: 404 si l'évaluation est inconnue.
+    """
     folder = _evaluations_dir() / evaluation_id
     if not _EVALUATION_ID.match(evaluation_id) or not (folder / "config.json").is_file():
         raise HTTPException(404, f"Évaluation inconnue : {evaluation_id}")
