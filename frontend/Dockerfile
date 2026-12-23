@@ -24,9 +24,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ .
 
-COPY --from=docs /src/docs/api /doc
+COPY --from=docs /src/docs/api /docs
 
-ENV DOCS_DIR=/doc
+ENV DOCS_DIR=/docs
 
 EXPOSE 7860
 
