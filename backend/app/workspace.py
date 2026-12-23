@@ -117,6 +117,27 @@ def list_datasets() -> list[dict]:
     return datasets + uploads
 
 
+def delete_dataset(dataset_id: str) -> None:
+    """Supprime un jeu déposé : son dossier et les résultats qui en dépendent dans le cache.
+
+    Les évaluations déjà écrites dans RESULTS_DIR sont gardées.
+
+    @param dataset_id: identifiant renvoyé par L{save_upload}.
+    @raise PermissionError: le jeu fourni (L{DEFAULT_ID}) ne peut pas être supprimé.
+    @raise UnknownDataset: identifiant mal formé ou jeu introuvable.
+    @raise OSError: le dossier n'a pas pu être supprimé.
+    """
+    if dataset_id == DEFAULT_ID:
+        raise PermissionError("Le jeu de test fourni ne peut pas être supprimé")
+    folder = UPLOAD_DIR / dataset_id
+    if not _UPLOAD_ID.match(dataset_id) or not folder.is_dir():
+        raise UnknownDataset(dataset_id)
+    shutil.rmtree(folder)
+    with _lock:
+        for key in [k for k in _cache if k[1] == dataset_id]:
+            _cache.pop(key)
+
+
 # --- cache ------------------------------------------------------------------------------
 
 _lock = threading.Lock()

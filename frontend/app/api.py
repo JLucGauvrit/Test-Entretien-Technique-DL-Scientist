@@ -55,6 +55,10 @@ def upload(zip_path: str) -> dict:
                     files={"file": (Path(zip_path).name, f, "application/zip")}).json()
 
 
+def delete_dataset(dataset_id: str) -> None:
+    call("DELETE", f"/datasets/{dataset_id}")
+
+
 def curves(dataset_id: str, iou_threshold: float) -> dict:
     return get(f"/datasets/{dataset_id}/curves", iou_threshold=iou_threshold)
 

@@ -140,6 +140,24 @@ def upload_dataset(zip_path: str | None):
     return gr.update(choices=dataset_choices(), value=result["dataset_id"])
 
 
+def delete_controls(dataset_id: str | None):
+    """Affiche le bouton de suppression pour un jeu déposé et referme la confirmation."""
+    deletable = bool(dataset_id) and dataset_id != "default"
+    return gr.update(visible=deletable), gr.update(visible=False)
+
+
+def ask_delete(dataset_id: str):
+    message = (f"**Supprimer définitivement le jeu `{dataset_id}` ?** Ses fichiers sont effacés ; "
+               "les évaluations déjà lancées sont gardées.")
+    return gr.update(visible=False), gr.update(visible=True), message
+
+
+def delete_dataset(dataset_id: str):
+    api.delete_dataset(dataset_id)
+    gr.Info(f"Jeu {dataset_id} supprimé.")
+    return gr.update(choices=dataset_choices(), value="default"), None
+
+
 # --- évaluation ------------------------------------------------------------------------------
 
 def start_message():
@@ -367,6 +385,12 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
 
         with gr.Tab("Données"):
             dataset_info = gr.HTML()
+            delete_button = gr.Button("🗑️ Supprimer ce jeu de données", variant="stop", visible=False)
+            with gr.Column(visible=False) as delete_confirm:
+                delete_message = gr.Markdown()
+                with gr.Row():
+                    delete_yes = gr.Button("Confirmer la suppression", variant="stop")
+                    delete_no = gr.Button("Annuler")
             with gr.Accordion("Déposer un nouveau jeu de données (.zip)", open=False):
                 gr.Markdown("Même organisation que `data/` : `acquisitions.csv` et les dossiers "
                             "`ground_truth/`, `baseline/`, `candidate/` avec un `<acquisition_id>.geojson` "
@@ -383,8 +407,6 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
                     gr.Markdown("### Export")
                     export_info = gr.Markdown()
                     download = gr.DownloadButton("Télécharger les résultats (.zip)", value=None)
-                    gr.Markdown(f"API : [{api.API_URL}/docs]({api.API_URL}/docs) (en local : "
-                                "http://localhost:8000/docs)")
             history_df = gr.Dataframe(label="Évaluations précédentes (RESULTS_DIR/evaluations)",
                                       interactive=False, elem_classes="nice-table")
 
@@ -420,6 +442,15 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
     dataset.input(show_dataset, inputs=dataset, outputs=[dataset_info, acquisitions_df])
     zip_input.upload(upload_dataset, inputs=zip_input, outputs=dataset).success(
         show_dataset, inputs=dataset, outputs=[dataset_info, acquisitions_df])
+
+    # Suppression d'un jeu déposé, en deux clics ; on revient ensuite au jeu fourni.
+    dataset.change(delete_controls, inputs=dataset, outputs=[delete_button, delete_confirm])
+    delete_button.click(ask_delete, inputs=dataset,
+                        outputs=[delete_button, delete_confirm, delete_message])
+    delete_no.click(delete_controls, inputs=dataset, outputs=[delete_button, delete_confirm])
+    deleted = delete_yes.click(delete_dataset, inputs=dataset, outputs=[dataset, zip_input])
+    evaluate_after(deleted.success(show_dataset, inputs=dataset,
+                                   outputs=[dataset_info, acquisitions_df]))
 
     # Curseurs : courbes et vue image en direct, et signal si la synthèse n'est plus à jour.
     for slider in (baseline_t, candidate_t):

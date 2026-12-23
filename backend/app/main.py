@@ -5,7 +5,7 @@ ne fait que choisir le jeu de données, garder en cache l'appariement (L{workspa
 mettre les tables en JSON. Une évaluation lancée par POST /evaluations est aussi écrite
 sur disque (RESULTS_DIR/evaluations/<id>/), téléchargeable en .zip.
 
-Codes d'erreur : 400 (mauvais type de fichier), 404 (identifiant inconnu), 422 (paramètre
+Codes d'erreur : 400 (mauvais type de fichier), 403 (suppression du jeu fourni), 404 (identifiant inconnu), 422 (paramètre
 ou données non conformes).
 
 Dans les docstrings des routes, le caractère C{\\f} marque la fin du texte repris par
@@ -142,6 +142,23 @@ def upload_dataset(file: UploadFile) -> dict:
     except (ValueError, OSError) as error:
         raise HTTPException(422, str(error)) from error
     return {"dataset_id": dataset_id, **summary}
+
+
+@app.delete("/datasets/{dataset_id}")
+def delete_dataset(dataset_id: str) -> dict:
+    """Supprime un jeu déposé (le jeu fourni ne peut pas l'être).
+    \f
+    @param dataset_id: identifiant du jeu.
+    @return: C{dataset_id} du jeu supprimé.
+    @raise HTTPException: 403 pour le jeu fourni, 404 si le jeu est inconnu.
+    """
+    try:
+        workspace.delete_dataset(dataset_id)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except workspace.UnknownDataset:
+        raise HTTPException(404, f"Jeu de données inconnu : {dataset_id}") from None
+    return {"dataset_id": dataset_id}
 
 
 @app.get("/datasets/{dataset_id}/summary")
