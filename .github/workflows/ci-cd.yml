@@ -64,6 +64,7 @@ jobs:
           check http://localhost:8000/health
           check http://localhost:8000/datasets/default/summary
           check http://localhost:7860/
+          check http://localhost:7860/doc/
 
       - name: Logs
         if: failure()
@@ -94,7 +95,7 @@ jobs:
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build
-        run: docker build -t "$IMAGE" "./${{ matrix.service }}"
+        run: docker build --build-context repo=. -t "$IMAGE" "./${{ matrix.service }}"
 
       - name: Push
         run: docker push "$IMAGE"

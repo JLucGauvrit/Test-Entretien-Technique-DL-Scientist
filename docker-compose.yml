@@ -22,6 +22,8 @@ services:
   front-gradio:
     build:
       context: ./frontend
+      additional_contexts:
+        repo: .  # sources du backend, pour générer la documentation
     container_name: front-gradio
     ports:
       - "7860:7860"

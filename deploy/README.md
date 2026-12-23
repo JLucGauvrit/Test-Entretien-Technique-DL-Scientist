@@ -18,7 +18,7 @@ la VM les récupère (timer systemd, toutes les 2 min). Aucun port entrant, aucu
    sudo bash install.sh
    ```
 
-L'interface est sur `http://<ip-de-la-vm>:7860`. L'API n'écoute que sur la VM ;
+L'interface est sur `http://<ip-de-la-vm>:7860`, la documentation du code sur le même port, à `/doc/`. L'API n'écoute que sur la VM ;
 pour l'ouvrir au réseau local, ajouter `API_BIND=0.0.0.0` dans `/opt/detector-eval/deploy/.env`.
 
 ## Exploitation

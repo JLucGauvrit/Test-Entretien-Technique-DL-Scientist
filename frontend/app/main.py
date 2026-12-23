@@ -7,9 +7,14 @@ Les curseurs de seuil mettent aussi à jour en direct les courbes et la vue imag
 """
 
 import os
+from pathlib import Path
 
 import gradio as gr
 import pandas as pd
+import uvicorn
+from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 import api
 import charts
@@ -250,6 +255,10 @@ def pick_threshold(criterion):
     return pick
 
 
+# Documentation générée par pydoctor : /doc dans l'image Docker, docs/api du dépôt en local.
+DOCS_DIR = Path(os.environ.get("DOCS_DIR", Path(__file__).parent / "../../docs/api"))
+
+
 # --- mise en page ----------------------------------------------------------------------------
 
 with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=True) as demo:
@@ -277,7 +286,9 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
     with gr.Row(elem_classes="hero"):
         gr.HTML("<h1>Faut-il livrer le candidate&nbsp;?</h1>"
                 "<p>Détecteur de véhicules militaires sur imagerie satellite THR : comparaison "
-                "indépendante du candidate et du baseline de production sur le jeu de test.</p>")
+                "indépendante du candidate et du baseline de production sur le jeu de test."
+                + (" <a href='/doc/' target='_blank'>Documentation du code</a>" if DOCS_DIR.is_dir() else "")
+                + "</p>")
         api_pill = gr.HTML()
 
     with gr.Tabs():
@@ -411,5 +422,13 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
 
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=int(os.environ.get("GRADIO_SERVER_PORT", 7860)),
-                theme=gr.themes.Soft(primary_hue="blue", neutral_hue="slate"), css=CSS)
+    port = int(os.environ.get("GRADIO_SERVER_PORT", 7860))
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    # La doc passe par le même port que l'interface. À monter avant Gradio, qui prend tout "/".
+    if DOCS_DIR.is_dir():
+        # Sans la barre finale, les liens relatifs de la doc seraient cassés.
+        app.get("/doc")(lambda: RedirectResponse("/doc/"))
+        app.mount("/doc", StaticFiles(directory=DOCS_DIR, html=True))
+    app = gr.mount_gradio_app(app, demo, path="/", server_port=port, css=CSS,
+                              theme=gr.themes.Soft(primary_hue="blue", neutral_hue="slate"))
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")

@@ -101,7 +101,9 @@ pip install -r backend/requirements-docs.txt
 pydoctor
 ```
 
-Ouvrir ensuite `docs/api/index.html` (dossier généré, non versionné). Dans les routes FastAPI,
+Ouvrir ensuite `docs/api/index.html` (dossier généré, non versionné). La documentation est aussi
+générée au build de l'image du frontend et servie par l'interface sur `/doc/`
+(http://localhost:7860/doc/), donc toujours à la version déployée. Dans les routes FastAPI,
 `\f` sépare le texte affiché dans Swagger des champs réservés à cette documentation.
 
 ## CI/CD
@@ -110,7 +112,7 @@ Workflow : [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)
 
 | Étape | Déclencheur | Contenu |
 |---|---|---|
-| **test** | PR vers `main`, push sur `main`, manuel | `docker compose build` + `up`, smoke tests sur `/health`, `/datasets/default/summary` et l'UI ; logs en cas d'échec |
+| **test** | PR vers `main`, push sur `main`, manuel | `docker compose build` + `up`, smoke tests sur `/health`, `/datasets/default/summary`, l'UI et `/doc/` ; logs en cas d'échec |
 | **publish** | push sur `main` uniquement, après `test` | Build et push des images `detector-eval-backend` et `detector-eval-frontend` sur GHCR, taguées par SHA de commit |
 | **deploy** | VM, timer systemd (2 min) | Récupère les images du SHA validé, retombe sur la version précédente en cas d'échec |
 
