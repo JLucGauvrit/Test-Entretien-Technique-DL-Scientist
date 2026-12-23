@@ -171,6 +171,42 @@ def forest_figure(rows: pd.DataFrame, label_col: str = "label", title: str | Non
     return _style(fig, max(260, 34 * len(rows) + 120), title)
 
 
+def confusion_figure(table: pd.DataFrame, labels: dict[str, str]) -> go.Figure:
+    """Matrice de confusion, baseline à gauche et candidate à droite.
+
+    Vraie classe en ligne, classe prédite en colonne. Le pourcentage et la couleur se lisent
+    par ligne : part des objets de cette vraie classe (sur la ligne du fond : répartition des
+    fausses alertes). Même échelle de couleur pour les deux modèles.
+
+    table : colonnes source, true_class, predicted_class, count (une case absente vaut 0).
+    labels : classe -> libellé affiché, dans l'ordre d'affichage, le fond en dernier.
+    """
+    fig = make_subplots(rows=1, cols=2, shared_yaxes=True, horizontal_spacing=0.04,
+                        subplot_titles=[LABELS[m] for m in MODELS])
+    names = list(labels.values())
+    for col, model in enumerate(MODELS, start=1):
+        # sum : additionne les fournisseurs quand la table en contient plusieurs
+        counts = (table[table["source"] == model]
+                  .pivot_table(index="true_class", columns="predicted_class", values="count", aggfunc="sum")
+                  .reindex(index=list(labels), columns=list(labels)).fillna(0).astype(int))
+        shares = counts.div(counts.sum(axis=1), axis=0).fillna(0).to_numpy(copy=True)
+        text = [[f"<b>{n}</b><br>{share:.0%}" for n, share in zip(*row)]
+                for row in zip(counts.to_numpy(), shares)]
+        shares[-1, -1], text[-1][-1] = np.nan, ""  # fond / fond : rien à compter, case vide
+        fig.add_trace(go.Heatmap(
+            z=shares, x=names, y=names, text=text, texttemplate="%{text}",
+            textfont=dict(color="#1a1a1a"), zmin=0, zmax=1,
+            colorscale=[[0, "#eaf2fc"], [1, "#5b9be6"]], showscale=False,
+            xgap=2, ygap=2, hoverongaps=False,
+            hovertemplate="Réel : %{y}<br>Prédit : %{x}<br>%{text} de la ligne"
+                          f"<extra>{LABELS[model]}</extra>"),
+            row=1, col=col)
+    fig.update_xaxes(title_text="Classe prédite")
+    fig.update_yaxes(autorange="reversed")  # première classe en haut
+    fig.update_yaxes(title_text="Vraie classe", row=1, col=1)
+    return _style(fig, 440)
+
+
 def _polygons(items: list[dict], hover) -> tuple[list, list, list]:
     """Anneaux de plusieurs polygones dans une seule trace (séparés par None)."""
     xs, ys, texts = [], [], []

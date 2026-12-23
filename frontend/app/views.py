@@ -12,6 +12,8 @@ import pandas as pd
 CLASSES = ("all", "vehicle-launcher", "vehicle-armored", "vehicle-military")
 CLASS_LABELS = {"all": "Toutes classes", "vehicle-launcher": "Lanceurs (prioritaires)",
                 "vehicle-armored": "Blindés", "vehicle-military": "Militaires"}
+# Lignes et colonnes de la matrice de confusion, dans l'ordre d'affichage (« fond » en dernier).
+CONFUSION_LABELS = {**{c: CLASS_LABELS[c] for c in CLASSES[1:]}, "background": "Fond"}
 METRIC_LABELS = {"recall": "Rappel", "precision": "Précision"}
 SLICE_LABELS = {"provider": "Fournisseur", "satellite": "Satellite", "gsd": "Résolution (GSD)",
                 "off_nadir": "Angle hors nadir", "snow": "Neige", "cloud": "Nuages / brume"}

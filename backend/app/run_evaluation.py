@@ -30,6 +30,7 @@ from evaluations.matching import IOU_THRESHOLD, match_dataset
 from evaluations.metrics import metrics_at_threshold
 from evaluations.operating_points import equivalent_thresholds, threshold_curves
 from evaluations.uncertainty import N_BOOTSTRAP, SEED, bootstrap_difference
+from evaluations.matrice_confusion import confusion_matrix
 
 CONFIDENCE_THRESHOLD = 0.5   # seuil de confiance de référence (celui de l'affirmation à vérifier)
 MODELS = ("baseline", "candidate")
@@ -151,7 +152,8 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
              acquisitions: pd.DataFrame,
              confidence_threshold: float | dict[str, float] = CONFIDENCE_THRESHOLD,
              n_bootstrap: int = N_BOOTSTRAP, seed: int = SEED,
-             curves: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+             curves: pd.DataFrame | None = None,
+             iou_threshold: float = IOU_THRESHOLD) -> dict[str, pd.DataFrame]:
     """Calcule toutes les tables de résultats à partir des tables appariées.
 
     @param predictions: prédictions appariées par L{evaluations.matching.match_dataset}.
@@ -163,6 +165,8 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     @param curves: courbes par seuil déjà calculées
         (L{evaluations.operating_points.threshold_curves}), pour éviter de les recalculer quand
         seul le seuil de confiance change.
+    @param iou_threshold: seuil d'IoU utilisé pour l'appariement des tables, repris par la matrice
+        de confusion.
     @return: dictionnaire nom -> table :
 
         - C{metrics_overall}, C{metrics_by_class}, C{metrics_by_slice} : métriques aux seuils
@@ -170,7 +174,8 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
         - C{metrics_by_threshold} : courbes par seuil ;
         - C{bootstrap_difference}, C{bootstrap_by_slice} : différences avec intervalle à 95 % ;
         - C{operating_points} : seuils du candidate équivalents au baseline ;
-        - C{metrics_by_acquisition} : une ligne par image.
+        - C{metrics_by_acquisition} : une ligne par image ;
+        - C{confusion_matrix} : vraie classe / classe prédite, par modèle et par fournisseur.
     """
     thresholds = as_thresholds(confidence_threshold)
     predictions = add_condition_bins(predictions)
@@ -197,12 +202,16 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     # 3. Seuils du candidate qui égalent le baseline (charge analyste, précision, rappel)
     operating_points = equivalent_thresholds(curves, thresholds["baseline"])
 
+    # 4. Matrice de confusion : véhicules bien localisés mais mal classés
+    confusion = confusion_matrix(predictions, ground_truth, thresholds, iou_threshold)
+
     return {
         "metrics_overall": overall, "metrics_by_class": by_class, "metrics_by_slice": by_slice,
         "metrics_by_threshold": curves, "bootstrap_difference": bootstrap,
         "bootstrap_by_slice": bootstrap_by_slice, "operating_points": operating_points,
         "metrics_by_acquisition": acquisition_table(predictions, ground_truth, thresholds,
                                                     acquisitions),
+        "confusion_matrix": confusion,
     }
 
 
@@ -277,7 +286,7 @@ def run_evaluation(data_dir: Path | None = None, results_dir: Path | None = None
     dataset = load_dataset(data_dir)
     predictions, ground_truth = match_dataset(dataset, iou_threshold)
     tables = evaluate(predictions, ground_truth, dataset.acquisitions,
-                      confidence_threshold, n_bootstrap, seed)
+                      confidence_threshold, n_bootstrap, seed, iou_threshold=iou_threshold)
     config = make_config(data_dir, dataset.summary(), iou_threshold, confidence_threshold,
                          n_bootstrap, seed)
     write_results(tables, config, results_dir, predictions, ground_truth)

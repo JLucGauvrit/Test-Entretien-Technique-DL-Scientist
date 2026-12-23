@@ -41,7 +41,8 @@ _EVALUATION_ID = re.compile(r"^[\w-]+$")  # pas de "." : interdit de remonter av
 # tables renvoyées en JSON (les courbes ont leur propre route, les tables appariées
 # ne sont que dans l'archive)
 RESPONSE_TABLES = ("metrics_overall", "metrics_by_class", "metrics_by_slice", "bootstrap_difference",
-                   "bootstrap_by_slice", "operating_points", "metrics_by_acquisition")
+                   "bootstrap_by_slice", "operating_points", "metrics_by_acquisition",
+                   "confusion_matrix")
 
 
 def _warm_up() -> None:
@@ -271,7 +272,7 @@ def _evaluations_dir():
 def create_evaluation(request: EvaluationRequest) -> dict:
     """Évaluation complète : métriques aux seuils choisis (un par modèle), différences avec
     intervalle à 95 % (bootstrap par site), sous-groupes, points de fonctionnement
-    équivalents et table par acquisition. Résultats écrits sur disque.
+    équivalents, table par acquisition et matrice de confusion. Résultats écrits sur disque.
     \f
     @param request: paramètres de l'évaluation.
     @return: C{evaluation_id}, C{config} et les tables L{RESPONSE_TABLES}.
@@ -280,7 +281,8 @@ def create_evaluation(request: EvaluationRequest) -> dict:
     matched = _matched_or_404(request.dataset_id, request.iou_threshold)
     thresholds = {"baseline": request.baseline_threshold, "candidate": request.candidate_threshold}
     tables = evaluate(matched.predictions, matched.ground_truth, matched.dataset.acquisitions,
-                      thresholds, request.n_bootstrap, request.seed, curves=matched.curves)
+                      thresholds, request.n_bootstrap, request.seed, curves=matched.curves,
+                      iou_threshold=request.iou_threshold)
 
     evaluation_id = f"{datetime.now():%Y%m%d-%H%M%S}-{request.dataset_id}-{uuid.uuid4().hex[:4]}"
     config = make_config(workspace.dataset_dir(request.dataset_id), matched.dataset.summary(),

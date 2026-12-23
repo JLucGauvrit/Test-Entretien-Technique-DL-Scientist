@@ -37,6 +37,11 @@ probablement jamais vu. La **précision** et les **fausses alertes par image** m
 pour les analystes, qui revoient chaque détection. Les lanceurs, prioritaires pour les
 clients, sont toujours présentés à part.
 
+**Matrice de confusion.** Les TP forment la diagonale. Les véhicules manqués et les fausses
+alertes sont ensuite appariés entre eux sans regarder la classe, au même seuil d'IoU : chaque
+paire est un véhicule bien localisé mais mal classé. Le reste va dans le « fond ». Les totaux
+sont donc exactement les TP / FP / FN des autres tableaux.
+
 **Seuil de confiance.** Chaque version livrée tourne avec un seul seuil chez le client, mais
 pas forcément le même d'une version à l'autre : les scores de deux modèles ne sont pas
 calibrés entre eux. Comparer au même seuil 0,5 mélange un vrai gain et un décalage des
@@ -177,6 +182,19 @@ def render_summary(ev, cv):
             views.class_table(ev))
 
 
+def render_confusion(ev, provider):
+    """Redessine la matrice de confusion pour un fournisseur, ou pour toutes les images (« Tous »).
+
+    Ne relance aucun calcul : la table de l'évaluation contient déjà le détail par fournisseur.
+    """
+    if not ev:
+        return charts.empty()
+    table = pd.DataFrame(ev["confusion_matrix"])
+    if provider != "Tous":
+        table = table[table["provider"] == provider]
+    return charts.confusion_figure(table, views.CONFUSION_LABELS)
+
+
 def render_thresholds(ev, cv, cls, tb, tc):
     if not ev or not cv:
         return charts.empty(), charts.empty(), charts.empty(), pd.DataFrame(), ""
@@ -237,12 +255,17 @@ def render_export(ev):
     return info, api.archive(ev["evaluation_id"]), history
 
 
-def render_all(ev, cv, cls_t, tb, tc, cls_s, metric_s, sort, provider):
+def render_all(ev, cv, cls_t, tb, tc, cls_s, metric_s, sort, provider, confusion_prov):
+    """Redessine tous les onglets après une évaluation.
+
+    Les paramètres suivent l'ordre de view_inputs, les valeurs renvoyées celui de view_outputs.
+    """
     acq_table, first = _acquisitions(ev, sort, provider)
     return (*render_summary(ev, cv), *render_thresholds(ev, cv, cls_t, tb, tc),
             *render_slices(ev, cls_s, metric_s),
             acq_table, gr.update(choices=list(acq_table["Acquisition"]), value=first),
-            *render_viewer(ev, first, tb, tc), *render_export(ev))
+            *render_viewer(ev, first, tb, tc), *render_export(ev),
+            render_confusion(ev, confusion_prov))
 
 
 def pick_threshold(criterion):
@@ -287,7 +310,7 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
         gr.HTML("<h1>Faut-il livrer le candidate&nbsp;?</h1>"
                 "<p>Détecteur de véhicules militaires sur imagerie satellite THR : comparaison "
                 "indépendante du candidate et du baseline de production sur le jeu de test."
-                + (" <a href='/doc/' target='_blank'>Documentation du code</a>" if DOCS_DIR.is_dir() else "")
+                + (" <a href='/docs/' target='_blank'>Documentation du code</a>" if DOCS_DIR.is_dir() else "")
                 + "</p>")
         api_pill = gr.HTML()
 
@@ -296,6 +319,11 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
             summary_html = gr.HTML()
             class_plot = gr.Plot(show_label=False)
             class_df = gr.Dataframe(label="Détail par classe", interactive=False, wrap=True, elem_classes="nice-table")
+            gr.Markdown("#### Matrice de confusion\n"
+                        "Une ligne par vraie classe, une colonne par classe prédite. Colonne **Fond** : "
+                        "véhicules sans détection. Ligne **Fond** : fausses alertes sans véhicule manqué en face.")
+            confusion_provider = gr.Radio(["Tous", "MAXAR", "AIRBUS", "PLANET"], value="Tous", label="Fournisseur")
+            confusion_plot = gr.Plot(show_label=False)
 
         with gr.Tab("Seuil de confiance"):
             threshold_class = gr.Radio([(views.CLASS_LABELS[c], c) for c in views.CLASSES], value="all",
@@ -363,11 +391,12 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
     # --- câblage -------------------------------------------------------------------------------
     params = [dataset, iou, baseline_t, candidate_t, n_bootstrap, seed]
     view_inputs = [evaluation_state, curves_state, threshold_class, baseline_t, candidate_t,
-                   slice_class, slice_metric, acquisition_sort, acquisition_provider]
+                   slice_class, slice_metric, acquisition_sort, acquisition_provider, confusion_provider]
     view_outputs = [summary_html, class_plot, class_df,
                     threshold_plot, pr_plot, histogram_plot, operating_df, operating_note,
                     slice_plot, slice_df, acquisition_df, acquisition_id,
-                    acquisition_plot, acquisition_caption, export_info, download, history_df]
+                    acquisition_plot, acquisition_caption, export_info, download, history_df,
+                    confusion_plot]
 
     def evaluate_after(event):
         """Enchaîne : message d'attente -> POST /evaluations -> redessin de tous les onglets."""
@@ -406,6 +435,8 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
     threshold_class.change(render_thresholds,
                            inputs=[evaluation_state, curves_state, threshold_class, baseline_t, candidate_t],
                            outputs=[threshold_plot, pr_plot, histogram_plot, operating_df, operating_note])
+    confusion_provider.change(render_confusion, inputs=[evaluation_state, confusion_provider],
+                              outputs=confusion_plot)
     for control in (slice_class, slice_metric):
         control.change(render_slices, inputs=[evaluation_state, slice_class, slice_metric],
                        outputs=[slice_plot, slice_df])

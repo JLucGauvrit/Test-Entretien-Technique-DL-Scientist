@@ -6,7 +6,8 @@ Il ne dépend ni de l'API ni de l'interface. Les modules s'enchaînent dans cet 
     2. L{evaluations.matching} : apparie chaque prédiction avec un objet de vérité terrain ;
     3. L{evaluations.metrics} : compte TP / FP / FN et calcule rappel et précision ;
     4. L{evaluations.operating_points} : cherche à quel seuil comparer les deux modèles ;
-    5. L{evaluations.uncertainty} : donne l'intervalle de confiance des différences.
+    5. L{evaluations.uncertainty} : donne l'intervalle de confiance des différences ;
+    6. L{evaluations.matrice_confusion} : compte les véhicules bien localisés mais mal classés.
 
 L'enchaînement complet est fait par L{run_evaluation.run_evaluation}.
 """
