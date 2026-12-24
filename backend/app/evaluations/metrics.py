@@ -40,6 +40,41 @@ def _per_row_threshold(table: pd.DataFrame, threshold: float | dict[str, float])
     return threshold
 
 
+def recall(found: pd.Series, n_gt: pd.Series) -> pd.Series:
+    """Rappel : quelle part des véhicules réels est trouvée ?
+
+    @param found: nombre d'objets trouvés, une valeur par groupe.
+    @param n_gt: nombre d'objets réels, une valeur par groupe.
+    @return: C{found / n_gt} ; NaN si le groupe n'a aucun objet, car il n'y avait rien à trouver.
+    """
+    return (found / n_gt).where(n_gt > 0)
+
+
+def precision(tp: pd.Series, fp: pd.Series) -> pd.Series:
+    """Précision : quelle part des alertes est correcte ?
+
+    @param tp: nombre d'alertes correctes, une valeur par groupe.
+    @param fp: nombre de fausses alertes, une valeur par groupe.
+    @return: C{tp / (tp + fp)} ; NaN si le groupe n'a aucune alerte, car il n'y a rien à juger.
+    """
+    n_alerts = tp + fp
+    return (tp / n_alerts).where(n_alerts > 0)
+
+
+def f1_score(tp: pd.Series, fp: pd.Series, fn: pd.Series) -> pd.Series:
+    """F1 : bilan du rappel et de la précision, avec le même poids pour les deux.
+
+    Égal à 2PR / (P + R), mais calculé à partir des comptes : il reste défini quand P ou R ne
+    l'est pas.
+
+    @param tp: nombre d'alertes correctes, une valeur par groupe.
+    @param fp: nombre de fausses alertes, une valeur par groupe.
+    @param fn: nombre d'objets manqués, une valeur par groupe.
+    @return: C{2TP / (2TP + FP + FN)} ; 0 sans aucun TP, NaN si le groupe n'a ni objet ni alerte.
+    """
+    return 2 * tp / (2 * tp + fp + fn)
+
+
 def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                          threshold: float | dict[str, float], by=DEFAULT_BY) -> pd.DataFrame:
     """TP, FP, FN, rappel, précision et F1 à un seuil de confiance, pour chaque groupe de C{by}.
@@ -71,13 +106,11 @@ def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     out = pd.concat(counts, axis=1).fillna(0).astype(int)
     out["fn"] = out["n_gt"] - out["found"]
 
-    # 3. Métriques. Sans objet, le rappel n'est pas défini ; sans prédiction gardée, c'est la
-    # précision : on met NaN, pas 0.
-    n_kept = out["tp"] + out["fp"]
-    out["recall"] = (out["found"] / out["n_gt"]).where(out["n_gt"] > 0)
-    out["precision"] = (out["tp"] / n_kept).where(n_kept > 0)
-    # 2TP / (2TP + FP + FN) = 2PR / (P + R), mais reste défini quand P ou R ne l'est pas
-    out["f1"] = 2 * out["tp"] / (2 * out["tp"] + out["fp"] + out["fn"])
+    # 3. Métriques de chaque groupe
+    out["recall"] = recall(out["found"], out["n_gt"])
+    out["precision"] = precision(out["tp"], out["fp"])
+    out["f1"] = f1_score(out["tp"], out["fp"], out["fn"])
+    
     return out.reset_index()
 
 
