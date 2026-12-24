@@ -69,6 +69,38 @@ def test_non_polygon_geometry_raises(tmp_path):
         load_geojson(path)
 
 
+@pytest.mark.parametrize("geometry, message", [
+    (None, "géométrie absente"),
+    ("texte", "géométrie illisible"),
+    ({"type": "Polygon"}, "géométrie illisible"),
+    ({"type": "Inconnu", "coordinates": []}, "géométrie illisible"),
+    ({"type": "Polygon", "coordinates": [[[5.0, 45.0], [5.1, 45.0]]]}, "géométrie illisible"),
+    ({"type": "Polygon", "coordinates": []}, "géométrie vide"),
+])
+def test_unusable_geometry_raises_and_names_the_file(tmp_path, geometry, message):
+    f = feature("vehicle-armored")
+    f["geometry"] = geometry
+    path = write_geojson(tmp_path / "a1.geojson", [f])
+
+    with pytest.raises(ValueError, match=f"a1.geojson : {message}"):
+        load_geojson(path)
+
+
+@pytest.mark.parametrize("content, message", [
+    ('{"type": ', "JSON illisible"),
+    ("[]", "FeatureCollection attendue"),
+    ('{"type": "FeatureCollection"}', "features"),
+    ('{"type": "FeatureCollection", "features": [null]}', "features"),
+    ('{"type": "FeatureCollection", "features": [{"properties": []}]}', "classe inconnue"),
+])
+def test_malformed_file_raises_and_names_the_file(tmp_path, content, message):
+    path = tmp_path / "a1.geojson"
+    path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"a1.geojson : .*{message}"):
+        load_geojson(path)
+
+
 def test_not_a_feature_collection_raises(tmp_path):
     path = tmp_path / "a1.geojson"
     path.write_text(json.dumps(feature("vehicle-armored")), encoding="utf-8")

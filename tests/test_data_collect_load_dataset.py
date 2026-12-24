@@ -83,12 +83,12 @@ def test_extra_file_gives_warning_and_is_ignored(tmp_path, two_acquisitions):
     assert "a3" not in set(dataset.detections["acquisition_id"])
 
 
-@pytest.mark.parametrize("score", [None, -0.1, 1.5])
+@pytest.mark.parametrize("score", [None, -0.1, 1.5, "0.9", True, float("nan")])
 def test_missing_or_out_of_range_prediction_score_raises(tmp_path, two_acquisitions, score):
     root = write_dataset(tmp_path, two_acquisitions,
                          {"baseline": {"a1": [feature("vehicle-armored", score=score)]}})
 
-    with pytest.raises(ValueError, match="Score"):
+    with pytest.raises(ValueError, match="a1.geojson : Score"):
         load_dataset(root)
 
 

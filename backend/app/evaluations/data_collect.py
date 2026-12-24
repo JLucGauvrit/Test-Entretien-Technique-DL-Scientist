@@ -18,6 +18,10 @@ sans gravité est seulement signalée dans L{Dataset.warnings}.
     C{source} des tables.
 @var CLASSES: les trois classes de véhicules acceptées.
 @var ACQUISITION_COLUMNS: colonnes obligatoires de acquisitions.csv.
+@var NUMERIC_COLUMNS: colonnes de acquisitions.csv qui doivent contenir des nombres.
+@var FILLED_COLUMNS: colonnes de acquisitions.csv qui ne peuvent pas être vides, car le calcul
+    en dépend : le site pour le bootstrap, le centre pour la projection en mètres, le
+    fournisseur pour la matrice de confusion.
 @var DETECTION_COLUMNS: colonnes de la table des détections construite par L{load_dataset}.
 """
 
@@ -30,7 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
-from shapely.geometry import shape
+from shapely.errors import ShapelyError
+from shapely.geometry import Polygon, shape
 
 SOURCES = ("ground_truth", "baseline", "candidate")
 CLASSES = ("vehicle-armored", "vehicle-military", "vehicle-launcher")
@@ -38,6 +43,10 @@ ACQUISITION_COLUMNS = (
     "acquisition_id", "site_id", "date", "satellite", "provider", "gsd_m",
     "off_nadir_deg", "snow_cover_pct", "cloud_haze_pct", "center_lon", "center_lat",
 )
+NUMERIC_COLUMNS = (
+    "gsd_m", "off_nadir_deg", "snow_cover_pct", "cloud_haze_pct", "center_lon", "center_lat",
+)
+FILLED_COLUMNS = ("acquisition_id", "site_id", "date", "provider", "center_lon", "center_lat")
 DETECTION_COLUMNS = ("acquisition_id", "source", "class", "score", "geometry")
 
 
@@ -101,18 +110,52 @@ def load_acquisitions(csv_path: Path) -> pd.DataFrame:
 
     @param csv_path: chemin du fichier CSV.
     @return: une ligne par acquisition, identifiants en texte et C{date} en datetime.
-    @raise ValueError: colonne obligatoire absente, C{acquisition_id} en double ou date qui
-        n'est pas au format AAAA-MM-JJ.
+    @raise ValueError: colonne obligatoire absente, texte dans une colonne de
+        L{NUMERIC_COLUMNS}, case vide dans une colonne de L{FILLED_COLUMNS}, date qui n'est pas
+        au format AAAA-MM-JJ ou C{acquisition_id} en double.
     @raise OSError: fichier introuvable ou illisible.
     """
     df = pd.read_csv(csv_path, dtype={"acquisition_id": str, "site_id": str})
     missing = set(ACQUISITION_COLUMNS) - set(df.columns)
     if missing:
         raise ValueError(f"{csv_path.name} : colonnes manquantes {sorted(missing)}")
+
+    for column in NUMERIC_COLUMNS:
+        if not pd.api.types.is_numeric_dtype(df[column]):
+            raise ValueError(f"{csv_path.name} : {column} doit contenir uniquement des nombres")
+
+    # Une date illisible devient vide, puis elle est refusée avec les autres cases vides
+    df["date"] = pd.to_datetime(df["date"], format="%Y-%m-%d", errors="coerce")
+    for column in FILLED_COLUMNS:
+        is_empty = df[column].isna()
+        if is_empty.any():
+            line = is_empty.idxmax() + 2  # +1 pour l'en-tête, +1 car l'index commence à 0
+            raise ValueError(f"{csv_path.name} : {column} vide ou illisible, ligne {line}")
+
     if df["acquisition_id"].duplicated().any():
         raise ValueError(f"{csv_path.name} : acquisition_id en double")
-    df["date"] = pd.to_datetime(df["date"], format="%Y-%m-%d")
     return df
+
+
+def _read_polygon(geometry: dict | None, path: Path) -> Polygon:
+    """Convertit la géométrie d'une feature GeoJSON en polygone shapely.
+
+    @param geometry: contenu de la clé C{geometry}.
+    @param path: fichier d'origine, pour le message d'erreur.
+    @return: le polygone, en lon/lat.
+    @raise ValueError: géométrie absente, illisible, vide ou autre que Polygon.
+    """
+    if geometry is None:
+        raise ValueError(f"{path} : géométrie absente")
+    try:
+        polygon = shape(geometry)
+    except (ShapelyError, ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
+        raise ValueError(f"{path} : géométrie illisible") from error
+    if polygon.geom_type != "Polygon":
+        raise ValueError(f"{path} : Polygon attendu, reçu {polygon.geom_type}")
+    if polygon.is_empty:
+        raise ValueError(f"{path} : géométrie vide")
+    return polygon
 
 
 def load_geojson(path: Path) -> list[dict]:
@@ -123,24 +166,42 @@ def load_geojson(path: Path) -> list[dict]:
     @param path: chemin du fichier .geojson.
     @return: une entrée par polygone, avec les clés C{class}, C{score} (None pour la vérité
         terrain) et C{geometry} (polygone shapely en lon/lat).
-    @raise ValueError: JSON invalide, type autre que FeatureCollection, classe inconnue ou
-        géométrie autre que Polygon.
+    @raise ValueError: JSON invalide, contenu autre qu'une FeatureCollection, classe inconnue ou
+        géométrie refusée par L{_read_polygon}. Le message nomme le fichier.
     """
-    with open(path, encoding="utf-8") as f:
-        collection = json.load(f)
-    if collection.get("type") != "FeatureCollection":
+    # 1. Le fichier est un JSON lisible qui contient une liste de features
+    try:
+        with open(path, encoding="utf-8") as f:
+            collection = json.load(f)
+    except ValueError as error:  # JSON mal formé ou texte qui n'est pas en UTF-8
+        raise ValueError(f"{path} : JSON illisible") from error
+    if not isinstance(collection, dict) or collection.get("type") != "FeatureCollection":
         raise ValueError(f"{path} : FeatureCollection attendue")
+    features = collection.get("features")
+    if not isinstance(features, list) or not all(isinstance(f, dict) for f in features):
+        raise ValueError(f"{path} : liste « features » absente ou mal formée")
 
+    # 2. Chaque feature a une classe connue et un polygone
     rows = []
-    for feature in collection["features"]:  # liste vide = acquisition sans objet, c'est valide
-        props = feature.get("properties") or {}
+    for feature in features:  # liste vide = acquisition sans objet, c'est valide
+        props = feature.get("properties")
+        if not isinstance(props, dict):
+            props = {}
         if props.get("class") not in CLASSES:
             raise ValueError(f"{path} : classe inconnue {props.get('class')!r}")
-        geometry = shape(feature["geometry"])
-        if geometry.geom_type != "Polygon":
-            raise ValueError(f"{path} : Polygon attendu, reçu {geometry.geom_type}")
+        geometry = _read_polygon(feature.get("geometry"), path)
         rows.append({"class": props["class"], "score": props.get("score"), "geometry": geometry})
     return rows
+
+
+def _is_valid_score(score) -> bool:
+    """Vérifie qu'un score est un nombre entre 0 et 1.
+
+    @param score: valeur lue dans le GeoJSON, de n'importe quel type.
+    @return: False aussi pour un score absent, un texte ou NaN.
+    """
+    is_number = isinstance(score, (int, float)) and not isinstance(score, bool)
+    return is_number and 0 <= score <= 1
 
 
 def load_dataset(data_dir: Path | None = None) -> Dataset:
@@ -178,18 +239,16 @@ def load_dataset(data_dir: Path | None = None) -> Dataset:
             warnings.append(f"{source}/ : {len(extra)} fichier(s) absent(s) du CSV, ignoré(s)")
 
         for acquisition_id in sorted(expected_ids):
-            for row in load_geojson(folder / f"{acquisition_id}.geojson"):
+            path = folder / f"{acquisition_id}.geojson"
+            for row in load_geojson(path):
+                # Une prédiction sans score valide fausserait les métriques : on refuse
+                if source != "ground_truth" and not _is_valid_score(row["score"]):
+                    raise ValueError(f"{path} : Score manquant ou hors de [0, 1] ({row['score']!r})")
                 rows.append({"acquisition_id": acquisition_id, "source": source, **row})
 
     detections = pd.DataFrame(rows, columns=list(DETECTION_COLUMNS))
 
-    # 3. Une prédiction sans score valide fausserait les métriques : on refuse
-    is_prediction = detections["source"] != "ground_truth"
-    scores = detections.loc[is_prediction, "score"]
-    if scores.isna().any() or not scores.between(0, 1).all():
-        raise ValueError("Score manquant ou hors de [0, 1] dans les prédictions")
-
-    # 4. Un polygone invalide sera réparé à la projection : on le signale seulement
+    # 3. Un polygone invalide sera réparé à la projection : on le signale seulement
     n_invalid = int((~detections["geometry"].map(lambda g: g.is_valid)).sum())
     if n_invalid:
         warnings.append(f"{n_invalid} polygone(s) invalide(s) (auto-intersection)")

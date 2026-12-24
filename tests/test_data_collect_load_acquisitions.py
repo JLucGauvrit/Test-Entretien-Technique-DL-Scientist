@@ -4,7 +4,9 @@ import pandas as pd
 import pytest
 
 from builders import acquisition_row
-from evaluations.data_collect import ACQUISITION_COLUMNS, load_acquisitions
+from evaluations.data_collect import (
+    ACQUISITION_COLUMNS, FILLED_COLUMNS, NUMERIC_COLUMNS, load_acquisitions,
+)
 
 
 def write_csv(path, rows):
@@ -60,8 +62,32 @@ def test_duplicated_acquisition_id_raises(tmp_path):
 def test_badly_formatted_date_raises(tmp_path):
     path = write_csv(tmp_path / "acquisitions.csv", [acquisition_row("a1", date="15/01/2025")])
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="acquisitions.csv : date .*ligne 2"):
         load_acquisitions(path)
+
+
+@pytest.mark.parametrize("column", FILLED_COLUMNS)
+def test_empty_value_raises_and_names_column_and_line(tmp_path, column):
+    path = write_csv(tmp_path / "acquisitions.csv",
+                     [acquisition_row("a1"), {**acquisition_row("a2"), column: None}])
+
+    with pytest.raises(ValueError, match=f"acquisitions.csv : {column} .*ligne 3"):
+        load_acquisitions(path)
+
+
+@pytest.mark.parametrize("column", NUMERIC_COLUMNS)
+def test_text_in_a_numeric_column_raises(tmp_path, column):
+    path = write_csv(tmp_path / "acquisitions.csv", [acquisition_row("a1", **{column: "abc"})])
+
+    with pytest.raises(ValueError, match=f"acquisitions.csv : {column} .*nombres"):
+        load_acquisitions(path)
+
+
+def test_empty_acquisition_condition_is_accepted(tmp_path):
+    # La neige ne sert qu'aux sous-groupes : son absence n'empêche pas l'évaluation
+    path = write_csv(tmp_path / "acquisitions.csv", [acquisition_row("a1", snow_cover_pct=None)])
+
+    assert len(load_acquisitions(path)) == 1
 
 
 def test_extra_columns_are_kept(tmp_path):
