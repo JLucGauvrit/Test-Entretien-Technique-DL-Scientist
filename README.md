@@ -32,28 +32,6 @@ suffisant pour livrer ? Le contexte d'utilisation fixe les règles de la compara
 - **Les acquisitions d'un même site ne sont pas indépendantes** : le calcul d'incertitude doit en
   tenir compte.
 
-## Ce que montre l'évaluation
-
-Jeu de test : 446 images, 100 sites, 8 498 véhicules, dont 1 295 lanceurs.
-
-| Modèle et seuil | Rappel, toutes classes | Rappel, lanceurs | Fausses alertes |
-|---|---|---|---|
-| `baseline` à 0,5 | 54,2 % | 52,7 % | 954 |
-| `candidate` à 0,5 | 66,2 % | 58,5 % | 1 682 |
-| `candidate` à 0,71 | 51,3 % | 43,9 % | 951 |
-
-- **Le passage de 57 % à 71 % est exact, mais seulement pour `vehicle-armored`.** Pour les
-  lanceurs, le rappel passe de 52,7 % à 58,5 %.
-- **Au même seuil, le `candidate` trouve plus de véhicules, mais produit 76 % de fausses alertes
-  en plus.** Un même seuil n'a pas le même effet sur les deux modèles : entre 0,5 et 0,6, les
-  détections du `baseline` sont correctes à 78 %, celles du `candidate` à 45 %.
-- **À nombre égal de fausses alertes (`candidate` à 0,71), le gain disparaît.** Le rappel baisse de
-  2,8 points, avec un intervalle de confiance à 95 % de [−4,0 ; −1,6]. Pour les lanceurs, il baisse
-  de 8,8 points [−12,8 ; −4,8].
-
-Limite : le seuil 0,71 a été choisi sur ce même jeu de test, et les intervalles ne tiennent pas
-compte de ce choix.
-
 ## Démarrage rapide
 
 Prérequis : Docker avec le plugin Compose.
