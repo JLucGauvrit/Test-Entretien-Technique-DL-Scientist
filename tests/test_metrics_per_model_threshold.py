@@ -33,6 +33,11 @@ def test_each_model_uses_its_own_threshold():
     assert launcher["recall"] == pytest.approx(0.25)
 
 
+def test_missing_model_threshold_raises_instead_of_giving_zero_recall():
+    with pytest.raises(ValueError, match="baseline"):
+        metrics_at_threshold(*matched_tables(), {"candidate": 0.5})
+
+
 def test_bootstrap_accepts_one_threshold_per_model():
     predictions, ground_truth = site_tables([
         ("S1", "baseline", "vehicle-launcher", 3, 1, 1), ("S1", "candidate", "vehicle-launcher", 4, 0, 2),

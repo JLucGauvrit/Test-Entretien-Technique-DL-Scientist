@@ -29,8 +29,13 @@ def _per_row_threshold(table: pd.DataFrame, threshold: float | dict[str, float])
     @param threshold: seuil unique, ou un seuil par modèle, par exemple
         C{{"baseline": 0.5, "candidate": 0.7}}.
     @return: le seuil unique tel quel, ou une Series alignée sur C{table}.
+    @raise ValueError: dict auquel il manque un modèle présent dans la table.
     """
     if isinstance(threshold, dict):
+        # Sans ce contrôle, le seuil manquant serait NaN et le modèle aurait un rappel de 0
+        missing = set(table["source"]) - set(threshold)
+        if missing:
+            raise ValueError(f"Seuil de confiance manquant pour : {sorted(missing)}")
         return table["source"].map(threshold).astype(float)
     return threshold
 
