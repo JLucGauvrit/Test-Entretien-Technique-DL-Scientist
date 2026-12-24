@@ -51,6 +51,34 @@ def _nearest(index: pd.Index, value: float) -> float:
     return float(index[np.abs(np.asarray(index) - value).argmin()])
 
 
+def _model_curve(curves: pd.DataFrame, model: str) -> pd.DataFrame:
+    """Courbe d'UN modèle, du seuil le plus bas au plus haut.
+
+    @param curves: lignes de L{threshold_curves} pour une seule classe.
+    @param model: modèle voulu.
+    @return: les métriques du modèle, avec le seuil en index croissant.
+    """
+    return curves[curves["source"] == model].set_index("threshold").sort_index()
+
+
+def _lowest_threshold(respected: pd.Series) -> float:
+    """Plus bas seuil qui respecte une contrainte, donc celui qui garde le plus de rappel.
+
+    @param respected: True ou False pour chaque seuil, seuils en index croissant.
+    @return: le seuil, ou NaN si aucun ne respecte la contrainte.
+    """
+    return float(respected.index[respected][0]) if respected.any() else np.nan
+
+
+def _highest_threshold(respected: pd.Series) -> float:
+    """Plus haut seuil qui respecte une contrainte, donc celui qui laisse le moins de FP.
+
+    @param respected: True ou False pour chaque seuil, seuils en index croissant.
+    @return: le seuil, ou NaN si aucun ne respecte la contrainte.
+    """
+    return float(respected.index[respected][-1]) if respected.any() else np.nan
+
+
 def equivalent_thresholds(curves: pd.DataFrame, reference_threshold: float,
                           reference: str = "baseline", other: str = "candidate") -> pd.DataFrame:
     """Pour chaque classe et chaque critère, seuil de C{other} qui égale C{reference}.
@@ -59,6 +87,10 @@ def equivalent_thresholds(curves: pd.DataFrame, reference_threshold: float,
     rappel »...). Parmi les seuils qui la respectent, on garde le plus favorable : le plus bas
     pour C{same_fp} et C{same_precision} (rappel maximal), le plus haut pour C{same_recall}
     (fausses alertes minimales).
+
+    Une version livrée n'a qu'UN seuil, commun à toutes les classes : seule la ligne
+    L{ALL_CLASSES} donne un seuil utilisable chez le client. Les lignes par classe servent à
+    comprendre où le modèle gagne ou perd.
 
     @param curves: résultat de L{threshold_curves}. Les seuils sont pris sur sa grille.
     @param reference_threshold: seuil du modèle de référence, arrondi au plus proche sur la grille.
@@ -71,31 +103,31 @@ def equivalent_thresholds(curves: pd.DataFrame, reference_threshold: float,
     """
     rows = []
     for cls, table in curves.groupby("class", sort=False):
-        ref_curve = table[table["source"] == reference].set_index("threshold").sort_index()
-        oth = table[table["source"] == other].set_index("threshold").sort_index()
-        if ref_curve.empty or oth.empty:
+        reference_curve = _model_curve(table, reference)
+        other_curve = _model_curve(table, other)
+        if reference_curve.empty or other_curve.empty:
             continue
-        ref = ref_curve.loc[_nearest(ref_curve.index, reference_threshold)]
 
-        def lowest(mask):   # plus bas seuil qui respecte la contrainte = rappel maximal
-            return float(oth.index[mask][0]) if mask.any() else np.nan
+        # 1. Ce que fait la référence à son seuil : c'est la cible à égaler
+        target_threshold = _nearest(reference_curve.index, reference_threshold)
+        target = reference_curve.loc[target_threshold]
 
-        def highest(mask):  # plus haut seuil qui respecte la contrainte = FP minimal
-            return float(oth.index[mask][-1]) if mask.any() else np.nan
-
-        found = {
-            "same_threshold": _nearest(oth.index, reference_threshold),
-            "same_fp": lowest(oth["fp"] <= ref["fp"]),
-            "same_precision": lowest(oth["precision"] >= ref["precision"]),
-            "same_recall": highest(oth["recall"] >= ref["recall"]),
+        # 2. Pour chaque critère, le seuil de l'autre modèle qui égale la cible
+        thresholds = {
+            "same_threshold": _nearest(other_curve.index, reference_threshold),
+            "same_fp": _lowest_threshold(other_curve["fp"] <= target["fp"]),
+            "same_precision": _lowest_threshold(other_curve["precision"] >= target["precision"]),
+            "same_recall": _highest_threshold(other_curve["recall"] >= target["recall"]),
         }
+
+        # 3. Une ligne par critère : les métriques des deux modèles, chacun à son seuil
         for criterion in CRITERIA:
-            threshold = found[criterion]
+            threshold = thresholds[criterion]
             row = {"class": cls, "criterion": criterion,
-                   "reference_threshold": float(ref.name), "threshold": threshold}
+                   "reference_threshold": target_threshold, "threshold": threshold}
             for metric in ("recall", "precision", "tp", "fp"):
-                row[f"{metric}_reference"] = ref[metric]
-                row[metric] = oth.loc[threshold, metric] if not np.isnan(threshold) else np.nan
+                row[f"{metric}_reference"] = target[metric]
+                row[metric] = np.nan if np.isnan(threshold) else other_curve.loc[threshold, metric]
             rows.append(row)
     return pd.DataFrame(rows)
 
