@@ -54,6 +54,18 @@ def _recall_precision(sums: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return found / n_gt, tp / (tp + fp)
 
 
+def _metrics_per_draw(counts: np.ndarray, draws: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rappel et précision d'un modèle pour chaque tirage de sites.
+
+    @param counts: comptes par site, tableau (n_sites, 4) de L{_counts_by_site}.
+    @param draws: tableau (n_tirages, n_sites) : chaque ligne est un tirage et contient les
+        numéros des sites tirés. Un site tiré deux fois compte deux fois.
+    @return: C{(rappel, précision)}, une valeur par tirage.
+    """
+    drawn_counts = counts[draws]           # (n_tirages, n_sites, 4) : les comptes des sites tirés
+    return _recall_precision(drawn_counts.sum(axis=1))  # (n_tirages, 4) : le total de chaque tirage
+
+
 def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                          threshold: float | dict[str, float], cls: str | None = None,
                          n_bootstrap: int = N_BOOTSTRAP, seed: int = SEED) -> pd.DataFrame:
@@ -79,34 +91,37 @@ def bootstrap_difference(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
         predictions = predictions[predictions["class"] == cls]
         ground_truth = ground_truth[ground_truth["class"] == cls]
 
-    # Sites avec au moins un objet OU une prédiction : un site sans objet de la classe
-    # peut quand même avoir des faux positifs, qui doivent compter dans la précision.
+    # 1. Comptes de chaque modèle, un site par ligne. On garde les sites avec au moins un objet
+    # OU une prédiction : un site sans objet de la classe peut quand même avoir des faux
+    # positifs, qui doivent compter dans la précision.
     sites = np.sort(pd.concat([ground_truth["site_id"], predictions["site_id"]]).unique())
-    base = _counts_by_site(predictions, ground_truth, threshold, "baseline", sites)
-    cand = _counts_by_site(predictions, ground_truth, threshold, "candidate", sites)
+    baseline_counts = _counts_by_site(predictions, ground_truth, threshold, "baseline", sites)
+    candidate_counts = _counts_by_site(predictions, ground_truth, threshold, "candidate", sites)
 
+    # 2. Valeurs observées : tous les sites, une fois chacun
+    baseline_observed = _recall_precision(baseline_counts.sum(axis=0))
+    candidate_observed = _recall_precision(candidate_counts.sum(axis=0))
+
+    # 3. Tirages : autant de sites que dans le jeu, avec remise. Les deux modèles utilisent les
+    # MÊMES tirages, c'est ce qui rend la comparaison appariée.
     rng = np.random.default_rng(seed)
-    draws = rng.integers(0, len(sites), size=(n_bootstrap, len(sites)))  # sites tirés avec remise
+    draws = rng.integers(0, len(sites), size=(n_bootstrap, len(sites)))
+    baseline_drawn = _metrics_per_draw(baseline_counts, draws)
+    candidate_drawn = _metrics_per_draw(candidate_counts, draws)
 
-    # Valeurs observées, puis une valeur par tirage : base[draws] est de forme
-    # (n_bootstrap, n_sites, 4), on additionne sur les sites.
-    base_obs = _recall_precision(base.sum(axis=0))
-    cand_obs = _recall_precision(cand.sum(axis=0))
-    base_boot = _recall_precision(base[draws].sum(axis=1))
-    cand_boot = _recall_precision(cand[draws].sum(axis=1))
-
+    # 4. Intervalle : on retire les 2,5 % de différences les plus basses et les plus hautes
     rows = []
     for i, metric in enumerate(("recall", "precision")):
-        delta = cand_boot[i] - base_boot[i]
+        deltas = candidate_drawn[i] - baseline_drawn[i]
         # NaN > 0 vaut False : sans ce filtre, un tirage non défini compterait contre le candidate
-        defined = delta[~np.isnan(delta)]
+        defined = deltas[~np.isnan(deltas)]
         rows.append({
             "metric": metric,
-            "baseline": base_obs[i],
-            "candidate": cand_obs[i],
-            "delta": cand_obs[i] - base_obs[i],
-            "delta_low": np.nanpercentile(delta, 100 * ALPHA / 2),
-            "delta_high": np.nanpercentile(delta, 100 * (1 - ALPHA / 2)),
+            "baseline": baseline_observed[i],
+            "candidate": candidate_observed[i],
+            "delta": candidate_observed[i] - baseline_observed[i],
+            "delta_low": np.nanpercentile(deltas, 100 * ALPHA / 2),
+            "delta_high": np.nanpercentile(deltas, 100 * (1 - ALPHA / 2)),
             "p_delta_positive": float(np.mean(defined > 0)) if defined.size else np.nan,
         })
     return pd.DataFrame(rows)
