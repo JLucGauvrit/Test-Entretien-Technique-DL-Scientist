@@ -19,6 +19,7 @@ de production et on cherche le seuil du candidate qui égalise un critère opér
 import numpy as np
 import pandas as pd
 
+from .calibration import score_bin_start
 from .metrics import metrics_by_threshold
 
 FINE_THRESHOLDS = tuple(np.round(np.arange(0.01, 1.0, 0.01), 2))
@@ -143,9 +144,7 @@ def score_histograms(predictions: pd.DataFrame, bin_width: float = 0.02) -> pd.D
     @return: colonnes C{source}, C{class}, C{status}, C{bin_start} (borne basse de l'intervalle)
         et C{count}. Les intervalles vides ne sont pas présents.
     """
-    edges = np.round(np.arange(0.0, 1.0 + bin_width, bin_width), 4)
-    table = predictions.assign(
-        status=np.where(predictions["is_tp"], "TP", "FP"),
-        bin_start=edges[np.clip(np.digitize(predictions["score"], edges) - 1, 0, len(edges) - 2)])
+    table = predictions.assign(status=np.where(predictions["is_tp"], "TP", "FP"),
+                               bin_start=score_bin_start(predictions["score"], bin_width))
     return (table.groupby(["source", "class", "status", "bin_start"]).size()
             .rename("count").reset_index())

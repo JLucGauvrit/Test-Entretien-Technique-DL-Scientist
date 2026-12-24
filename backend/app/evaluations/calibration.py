@@ -19,6 +19,23 @@ ALL_CLASSES = "all"
 BIN_WIDTH = 0.1
 
 
+def score_bin_start(scores: pd.Series, bin_width: float) -> np.ndarray:
+    """Range chaque score dans une tranche et donne la borne basse de cette tranche.
+
+    Une tranche contient sa borne basse mais pas sa borne haute, sauf la dernière qui contient
+    aussi 1. Avec des tranches de 0,1 : 0,58 donne 0,5 ; 0,6 donne 0,6 ; 1 donne 0,9.
+
+    @param scores: scores entre 0 et 1.
+    @param bin_width: largeur d'une tranche ; elle doit diviser 1 (0,1 ; 0,05 ; 0,02...).
+    @return: une borne basse par score, dans le même ordre.
+    """
+    n_bins = round(1 / bin_width)
+    edges = np.round(np.linspace(0, 1, n_bins + 1), 4)  # 0 ; 0,1 ; 0,2 ... 1
+    bin_number = np.digitize(scores, edges) - 1         # digitize numérote à partir de 1
+    bin_number = np.minimum(bin_number, n_bins - 1)     # le score 1 va dans la dernière tranche
+    return edges[bin_number]
+
+
 def _calibration_by(table: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     """Compte les prédictions et les TP de chaque tranche, pour chaque groupe de C{by}.
 
@@ -36,8 +53,8 @@ def _calibration_by(table: pd.DataFrame, by: list[str]) -> pd.DataFrame:
 def calibration_table(predictions: pd.DataFrame, bin_width: float = BIN_WIDTH) -> pd.DataFrame:
     """Score moyen et part de détections correctes par tranche de score.
 
-    Toutes les prédictions sont utilisées, sans filtre sur le score. Une tranche contient sa
-    borne basse mais pas sa borne haute, sauf la dernière qui contient aussi 1.
+    Toutes les prédictions sont utilisées, sans filtre sur le score. Les tranches sont celles de
+    L{score_bin_start}.
 
     @param predictions: prédictions appariées par L{evaluations.matching.match_dataset}.
     @param bin_width: largeur d'une tranche de score.
@@ -45,11 +62,10 @@ def calibration_table(predictions: pd.DataFrame, bin_width: float = BIN_WIDTH) -
         C{n} (prédictions), C{tp}, C{mean_score} et C{precision} (C{tp / n}). Les tranches vides
         ne sont pas présentes.
     """
-    edges = np.round(np.arange(0.0, 1.0 + bin_width / 2, bin_width), 4)
-    # digitize donne le numéro de la tranche ; clip remet le score 1 dans la dernière
-    bins = np.clip(np.digitize(predictions["score"], edges) - 1, 0, len(edges) - 2)
-    table = predictions.assign(bin_start=edges[bins])
+    table = predictions.assign(bin_start=score_bin_start(predictions["score"], bin_width))
 
     overall = _calibration_by(table, ["source"])
     overall.insert(1, "class", ALL_CLASSES)
-    return pd.concat([overall, _calibration_by(table, ["source", "class"])], ignore_index=True)
+    by_class = _calibration_by(table, ["source", "class"])
+    
+    return pd.concat([overall, by_class], ignore_index=True)
