@@ -95,22 +95,3 @@ def metrics_by_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     tables = [metrics_at_threshold(predictions, ground_truth, t, by).assign(threshold=t)
               for t in thresholds]
     return pd.concat(tables, ignore_index=True)
-
-
-def compare_models(table: pd.DataFrame, keys=("class", "threshold")) -> pd.DataFrame:
-    """Met baseline et candidate côte à côte et calcule la différence candidate - baseline.
-
-    @param table: résultat de L{metrics_at_threshold} ou L{metrics_by_threshold}, avec la
-        colonne C{source}.
-    @param keys: colonnes qui identifient une ligne de comparaison.
-    @return: une ligne par combinaison de C{keys}, avec les colonnes C{_baseline}, C{_candidate}
-        et C{_delta} pour le rappel et la précision. Un delta positif est en faveur du candidate.
-    """
-    keys = list(keys)
-    wide = table.pivot_table(index=keys, columns="source", values=["recall", "precision"])
-    out = pd.DataFrame(index=wide.index)
-    for metric in ("recall", "precision"):
-        out[f"{metric}_baseline"] = wide[(metric, "baseline")]
-        out[f"{metric}_candidate"] = wide[(metric, "candidate")]
-        out[f"{metric}_delta"] = out[f"{metric}_candidate"] - out[f"{metric}_baseline"]
-    return out.reset_index()
