@@ -25,6 +25,13 @@ def average_precision(scores, is_tp, n_gt: int) -> float:
     précision atteinte à ce rappel ou au-delà. C'est la convention VOC (depuis 2010), sans
     échantillonnage ; COCO utilise la même courbe mais la lit en 101 points.
 
+    Exemple avec 3 objets et des prédictions TP, FP, TP, FP de la plus sûre à la moins sûre::
+
+        rappel                 1/3   1/3   2/3   2/3
+        précision              1     1/2   2/3   1/2
+        précision décroissante 1     2/3   2/3   1/2
+        AP = 1/3 x 1 + 1/3 x 2/3 = 0,56
+
     @param scores: score de chaque prédiction, dans n'importe quel ordre.
     @param is_tp: True si la prédiction est appariée à un objet, dans le même ordre.
     @param n_gt: nombre d'objets réels de la classe.
@@ -37,22 +44,26 @@ def average_precision(scores, is_tp, n_gt: int) -> float:
     if len(scores) == 0:
         return 0.0
 
-    # 1. Du score le plus haut au plus bas, TP cumulés et nombre de prédictions gardées
+    # 1. On descend la liste du score le plus haut au plus bas. À chaque ligne : combien de
+    # prédictions gardées jusqu'ici, et combien de TP parmi elles ?
     order = np.argsort(-scores, kind="stable")
-    scores = scores[order]
-    tp = np.cumsum(is_tp[order])
-    kept = np.arange(1, len(scores) + 1)
+    scores, is_tp = scores[order], is_tp[order]
+    n_kept = np.arange(1, len(scores) + 1)
+    n_tp = np.cumsum(is_tp)
 
-    # 2. Aucun seuil ne sépare deux scores égaux : on garde un seul point par score distinct
-    last_of_score = np.append(scores[1:] != scores[:-1], True)
-    recall = tp[last_of_score] / n_gt
-    precision = tp[last_of_score] / kept[last_of_score]
+    # 2. Un point (rappel, précision) par score distinct : aucun seuil ne sépare deux scores
+    # égaux, donc on ne lit les comptes qu'à la dernière ligne de chaque score
+    is_last_of_score = np.append(scores[1:] != scores[:-1], True)
+    recall = n_tp[is_last_of_score] / n_gt
+    precision = n_tp[is_last_of_score] / n_kept[is_last_of_score]
 
-    # 3. Précision décroissante : maximum en partant de la fin
-    precision = np.maximum.accumulate(precision[::-1])[::-1]
+    # 3. Précision décroissante : la meilleure précision à ce rappel ou au-delà. Le maximum
+    # cumulé se calcule en partant de la fin, d'où les deux inversions [::-1].
+    best_precision = np.maximum.accumulate(precision[::-1])[::-1]
 
-    # 4. Aire : largeur de chaque marche (rappel gagné) x hauteur (précision)
-    return float(np.sum(np.diff(recall, prepend=0.0) * precision))
+    # 4. Aire sous la courbe : largeur de chaque marche (rappel gagné) x hauteur (précision)
+    recall_gained = np.diff(recall, prepend=0.0)
+    return float(np.sum(recall_gained * best_precision))
 
 
 def average_precision_table(predictions: pd.DataFrame, ground_truth: pd.DataFrame) -> pd.DataFrame:
@@ -71,13 +82,16 @@ def average_precision_table(predictions: pd.DataFrame, ground_truth: pd.DataFram
     for source in sorted(ground_truth["source"].unique()):
         source_predictions = predictions[predictions["source"] == source]
         source_objects = ground_truth[ground_truth["source"] == source]
+
+        # 1. Une AP par classe
         class_rows = []
         for cls in classes:
-            p = source_predictions[source_predictions["class"] == cls]
+            class_predictions = source_predictions[source_predictions["class"] == cls]
             n_gt = int((source_objects["class"] == cls).sum())
-            class_rows.append({"source": source, "class": cls, "n_gt": n_gt,
-                               "ap": average_precision(p["score"], p["is_tp"], n_gt)})
-        # pandas ignore les NaN dans la moyenne
+            ap = average_precision(class_predictions["score"], class_predictions["is_tp"], n_gt)
+            class_rows.append({"source": source, "class": cls, "n_gt": n_gt, "ap": ap})
+
+        # 2. Le mAP : moyenne simple des AP (pandas ignore les NaN), placé avant les classes
         mean_ap = pd.Series([row["ap"] for row in class_rows], dtype=float).mean()
         rows.append({"source": source, "class": MEAN_AP, "n_gt": len(source_objects), "ap": mean_ap})
         rows += class_rows
