@@ -81,12 +81,14 @@ def iou(a: Polygon, b: Polygon) -> float:
     return intersection / union
 
 
-def _best_free_object(geometry: Polygon, object_geometries: list[Polygon],
-                      taken: set[int]) -> tuple[int | None, float]:
+def best_free_object(geometry: Polygon, object_geometries: list[Polygon],
+                     taken: set[int]) -> tuple[int | None, float]:
     """Cherche l'objet encore libre que la prédiction recouvre le mieux.
 
+    Sert à L{match_group} et à la matrice de confusion (L{evaluations.matrice_confusion}).
+
     @param geometry: polygone de la prédiction, en mètres.
-    @param object_geometries: polygones de tous les objets du groupe, en mètres.
+    @param object_geometries: polygones de tous les objets possibles, en mètres.
     @param taken: positions des objets déjà appariés, à ignorer.
     @return: C{(position de l'objet, IoU)} ; C{(None, 0.0)} si aucun objet libre n'est recouvert.
     """
@@ -127,7 +129,7 @@ def match_group(predictions: pd.DataFrame, ground_truth: pd.DataFrame, iou_thres
 
     # 2. Chaque prédiction prend le meilleur objet encore libre, si l'IoU suffit
     for score, geometry in zip(predictions["score"], predictions["geometry"]):
-        best_object, best_iou = _best_free_object(geometry, object_geometries, taken)
+        best_object, best_iou = best_free_object(geometry, object_geometries, taken)
         is_matched = best_object is not None and best_iou >= iou_threshold
         
         if is_matched:

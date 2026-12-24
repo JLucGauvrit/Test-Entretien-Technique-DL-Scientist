@@ -12,7 +12,7 @@ reste de la ligne = FN, reste de la colonne = FP.
 
 import pandas as pd
 
-from .matching import iou
+from .matching import best_free_object
 
 BACKGROUND = "background"
 
@@ -33,19 +33,25 @@ def match_leftovers(false_alarms: pd.DataFrame, missed: pd.DataFrame,
         vraie classe d'une fausse alerte sans objet en face, et la classe prédite d'un objet
         sans détection en face.
     """
-    free = list(zip(missed["class"], missed["geometry"]))  # objets encore libres
-    pairs = []
     false_alarms = false_alarms.sort_values("score", ascending=False)
+    object_classes = list(missed["class"])
+    object_geometries = list(missed["geometry"])
+    taken = set()  # positions des objets déjà appariés
+    pairs = []
+
+    # 1. Chaque fausse alerte : un véhicule manqué au même endroit, ou rien ?
     for predicted_class, geometry in zip(false_alarms["class"], false_alarms["geometry"]):
-        ious = [iou(geometry, gt_geometry) for _, gt_geometry in free]
-        best = max(ious, default=0.0)
-        if best >= iou_threshold:
-            true_class, _ = free.pop(ious.index(best))
-            pairs.append((true_class, predicted_class))  # bien localisé, mal classé
+        best_object, best_iou = best_free_object(geometry, object_geometries, taken)
+        if best_object is not None and best_iou >= iou_threshold:
+            taken.add(best_object)
+            pairs.append((object_classes[best_object], predicted_class))  # bien localisé, mal classé
         else:
-            pairs.append((BACKGROUND, predicted_class))  # aucun véhicule manqué en face
-    for true_class, _ in free:
-        pairs.append((true_class, BACKGROUND))           # aucune détection en face
+            pairs.append((BACKGROUND, predicted_class))
+
+    # 2. Les objets encore libres n'ont aucune détection en face
+    for i, true_class in enumerate(object_classes):
+        if i not in taken:
+            pairs.append((true_class, BACKGROUND))
     return pairs
 
 
@@ -69,19 +75,22 @@ def confusion_matrix(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
         objects = ground_truth[ground_truth["source"] == source]
         is_found = objects["matched_score"] >= threshold
 
-        # Diagonale : les objets trouvés avec la bonne classe
+        # 1. Diagonale : les objets trouvés avec la bonne classe
         found = objects[is_found]
         for provider, cls in zip(found["provider"], found["class"]):
             rows.append((source, provider, cls, cls))
 
-        # Le reste, image par image : confusions ou fond
-        false_alarms, missed = kept[~kept["is_tp"]], objects[~is_found]
+        # 2. Le reste, image par image : confusions ou fond
+        false_alarms = kept[~kept["is_tp"]]
+        missed = objects[~is_found]
         images = pd.concat([false_alarms, missed])[["acquisition_id", "provider"]].drop_duplicates()
-        for acquisition, provider in zip(images["acquisition_id"], images["provider"]):
-            pairs = match_leftovers(false_alarms[false_alarms["acquisition_id"] == acquisition],
-                                    missed[missed["acquisition_id"] == acquisition], iou_threshold)
-            for true_class, predicted_class in pairs:
+        for acquisition_id, provider in zip(images["acquisition_id"], images["provider"]):
+            image_false_alarms = false_alarms[false_alarms["acquisition_id"] == acquisition_id]
+            image_missed = missed[missed["acquisition_id"] == acquisition_id]
+            for true_class, predicted_class in match_leftovers(image_false_alarms, image_missed,
+                                                               iou_threshold):
                 rows.append((source, provider, true_class, predicted_class))
 
+    # 3. Nombre de lignes par case de la matrice
     columns = ["source", "provider", "true_class", "predicted_class"]
     return pd.DataFrame(rows, columns=columns).value_counts(sort=False).reset_index(name="count")
