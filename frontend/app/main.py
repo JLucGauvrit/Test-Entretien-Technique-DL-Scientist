@@ -97,12 +97,6 @@ CSS = """
 .badge.bad { background:rgba(220,60,61,.14); color:#b42324; }
 .badge.neutral { background:rgba(128,128,128,.16); color: var(--body-text-color-subdued); }
 .dark .badge.good { color:#53c556; } .dark .badge.bad { color:#eb6263; }
-.reading { margin-top:14px; border-left:4px solid #257de0; padding:10px 16px; border-radius:8px;
-           background: var(--block-background-fill); border-top:1px solid var(--border-color-primary);
-           border-right:1px solid var(--border-color-primary); border-bottom:1px solid var(--border-color-primary); }
-.reading-title { font-weight:700; margin-bottom:4px; }
-.reading ul { margin:0; padding-left:18px; } .reading li { margin:6px 0; line-height:1.45; }
-.reading-foot { font-size:.78rem; color: var(--body-text-color-subdued); margin-top:6px; }
 table.counts { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
 table.counts th, table.counts td { padding:6px 10px; border-bottom:1px solid var(--border-color-primary); text-align:right; }
 table.counts th:first-child, table.counts td:first-child { text-align:left; }
@@ -200,11 +194,11 @@ def _curves_df(cv) -> pd.DataFrame:
     return pd.DataFrame(cv["curves"])
 
 
-def render_summary(ev, cv):
+def render_summary(ev):
     if not ev:
         return "", charts.empty(), pd.DataFrame()
     rows = views.class_rows(ev)
-    return (views.summary_html(ev, _curves_df(cv)),
+    return (views.summary_html(ev),
             charts.forest_figure(rows, title="Différence candidate − baseline par classe (IC 95 %)"),
             views.class_table(ev))
 
@@ -295,7 +289,7 @@ def render_all(ev, cv, cls_t, tb, tc, cls_s, metric_s, sort, provider, confusion
     Les paramètres suivent l'ordre de view_inputs, les valeurs renvoyées celui de view_outputs.
     """
     acq_table, first = _acquisitions(ev, sort, provider)
-    return (*render_summary(ev, cv), *render_thresholds(ev, cv, cls_t, tb, tc),
+    return (*render_summary(ev), *render_thresholds(ev, cv, cls_t, tb, tc),
             *render_slices(ev, cls_s, metric_s),
             acq_table, gr.update(choices=list(acq_table["Acquisition"]), value=first),
             *render_viewer(ev, first, tb, tc), *render_export(ev),
@@ -344,7 +338,7 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
         gr.HTML("<h1>Faut-il livrer le candidate&nbsp;?</h1>"
                 "<p>Détecteur de véhicules militaires sur imagerie satellite THR : comparaison "
                 "indépendante du candidate et du baseline de production sur le jeu de test."
-                + (" <a href='/docs/' target='_blank'>Documentation du code</a>" if DOCS_DIR.is_dir() else "")
+                + (" <a href='/doc/' target='_blank'>Documentation du code</a>" if DOCS_DIR.is_dir() else "")
                 + "</p>")
         api_pill = gr.HTML()
 
