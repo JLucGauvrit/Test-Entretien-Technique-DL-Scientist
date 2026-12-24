@@ -42,7 +42,7 @@ _EVALUATION_ID = re.compile(r"^[\w-]+$")  # pas de "." : interdit de remonter av
 # ne sont que dans l'archive)
 RESPONSE_TABLES = ("metrics_overall", "metrics_by_class", "metrics_by_slice", "bootstrap_difference",
                    "bootstrap_by_slice", "operating_points", "metrics_by_acquisition",
-                   "confusion_matrix")
+                   "confusion_matrix", "average_precision", "calibration")
 
 
 def _warm_up() -> None:
@@ -184,7 +184,7 @@ def dataset_acquisitions(dataset_id: str) -> list[dict]:
 @app.get("/datasets/{dataset_id}/curves")
 def threshold_curves(dataset_id: str,
                      iou_threshold: float = Query(IOU_THRESHOLD, gt=0, le=1)) -> dict:
-    """Rappel, précision, TP, FP par seuil de confiance (pas de 0,01), par modèle et classe,
+    """Rappel, précision, F1, TP, FP par seuil de confiance (pas de 0,01), par modèle et classe,
     et histogrammes des scores des TP / FP. Ne dépend que du seuil d'IoU.
     \f
     @param dataset_id: identifiant du jeu, C{default} pour le jeu fourni.
@@ -289,7 +289,8 @@ def _evaluations_dir():
 def create_evaluation(request: EvaluationRequest) -> dict:
     """Évaluation complète : métriques aux seuils choisis (un par modèle), différences avec
     intervalle à 95 % (bootstrap par site), sous-groupes, points de fonctionnement
-    équivalents, table par acquisition et matrice de confusion. Résultats écrits sur disque.
+    équivalents, table par acquisition, matrice de confusion, AP / mAP et calibration.
+    Résultats écrits sur disque.
     \f
     @param request: paramètres de l'évaluation.
     @return: C{evaluation_id}, C{config} et les tables L{RESPONSE_TABLES}.

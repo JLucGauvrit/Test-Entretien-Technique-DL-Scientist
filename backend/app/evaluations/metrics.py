@@ -4,6 +4,8 @@
       est appariée a un score >= t (colonne C{matched_score}).
     - Précision : parmi les prédictions de score >= t, part de celles qui sont des TP
       (colonne C{is_tp}).
+    - F1 : un seul chiffre pour les deux, 2 x P x R / (P + R). Il dépend du seuil choisi et
+      donne le même poids au rappel et à la précision.
 
 Comme l'appariement est fait du score le plus haut au plus bas, ces deux calculs sont
 exactement ceux qu'on obtiendrait en réappariant seulement les prédictions >= t. On peut
@@ -35,7 +37,7 @@ def _per_row_threshold(table: pd.DataFrame, threshold: float | dict[str, float])
 
 def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
                          threshold: float | dict[str, float], by=DEFAULT_BY) -> pd.DataFrame:
-    """TP, FP, FN, rappel et précision à un seuil de confiance, pour chaque groupe de C{by}.
+    """TP, FP, FN, rappel, précision et F1 à un seuil de confiance, pour chaque groupe de C{by}.
 
     @param predictions: table des prédictions appariées.
     @param ground_truth: table de vérité terrain appariée (une ligne par objet et par modèle).
@@ -45,8 +47,9 @@ def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     @param by: colonnes de regroupement, communes aux deux tables : source, class, site_id,
         provider, satellite, snow_cover_pct...
     @return: une ligne par groupe avec C{n_gt} (objets réels), C{found} (objets trouvés), C{tp},
-        C{fp}, C{fn}, C{recall} et C{precision}. Une métrique dont le dénominateur est nul
-        (aucun objet, ou aucune prédiction gardée) vaut NaN, pas 0.
+        C{fp}, C{fn}, C{recall}, C{precision} et C{f1}. Une métrique dont le dénominateur est nul
+        (aucun objet, ou aucune prédiction gardée) vaut NaN, pas 0. Le F1 vaut
+        0 dans ces deux cas, car il n'y a aucun TP.
     """
     by = list(by)
     kept = predictions[predictions["score"] >= _per_row_threshold(predictions, threshold)]
@@ -63,6 +66,8 @@ def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     # groupe sans objet de vérité terrain ou sans prédiction : métrique non définie (NaN)
     out["recall"] = (out["found"] / out["n_gt"]).where(out["n_gt"] > 0)
     out["precision"] = (out["tp"] / (out["tp"] + out["fp"])).where(out["tp"] + out["fp"] > 0)
+    # 2TP / (2TP + FP + FN) = 2PR / (P + R), mais reste défini quand P ou R ne l'est pas
+    out["f1"] = 2 * out["tp"] / (2 * out["tp"] + out["fp"] + out["fn"])
     return out.reset_index()
 
 

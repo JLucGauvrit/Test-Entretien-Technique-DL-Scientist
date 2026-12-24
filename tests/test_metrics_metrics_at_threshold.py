@@ -29,6 +29,15 @@ def test_counts_and_metrics_match_hand_computation(at_half):
     assert row["precision"] == pytest.approx(0.75)
 
 
+def test_f1_combines_recall_and_precision(at_half):
+    # baseline : 2PR / (P + R) avec P = 2/3 et R = 1/2 ; candidate : P = R = 0.75
+    assert at_half.loc[("baseline", L), "f1"] == pytest.approx(2 * (2 / 3) * 0.5 / (2 / 3 + 0.5))
+    assert at_half.loc[("candidate", L), "f1"] == pytest.approx(0.75)
+    # objets jamais détectés, ou seulement des fausses alertes : 0, pas NaN
+    assert at_half.loc[("baseline", A), "f1"] == 0.0
+    assert at_half.loc[("baseline", M), "f1"] == 0.0
+
+
 def test_one_row_per_group_present_in_either_table(at_half):
     assert set(at_half.index) == {("baseline", L), ("baseline", A), ("baseline", M),
                                   ("candidate", L), ("candidate", A)}

@@ -25,6 +25,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from evaluations.average_precision import average_precision_table
+from evaluations.calibration import calibration_table
 from evaluations.data_collect import CLASSES, default_data_dir, load_dataset
 from evaluations.matching import IOU_THRESHOLD, match_dataset
 from evaluations.metrics import metrics_at_threshold
@@ -175,7 +177,9 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
         - C{bootstrap_difference}, C{bootstrap_by_slice} : différences avec intervalle à 95 % ;
         - C{operating_points} : seuils du candidate équivalents au baseline ;
         - C{metrics_by_acquisition} : une ligne par image ;
-        - C{confusion_matrix} : vraie classe / classe prédite, par modèle et par fournisseur.
+        - C{confusion_matrix} : vraie classe / classe prédite, par modèle et par fournisseur ;
+        - C{average_precision} : AP par classe et mAP, indépendants des seuils choisis ;
+        - C{calibration} : part de détections correctes par tranche de score.
     """
     thresholds = as_thresholds(confidence_threshold)
     predictions = add_condition_bins(predictions)
@@ -205,13 +209,17 @@ def evaluate(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     # 4. Matrice de confusion : véhicules bien localisés mais mal classés
     confusion = confusion_matrix(predictions, ground_truth, thresholds, iou_threshold)
 
+    # 5. Qualité des scores, sur toutes les prédictions (aucun seuil de confiance)
+    ap = average_precision_table(predictions, ground_truth)
+    calibration = calibration_table(predictions)
+
     return {
         "metrics_overall": overall, "metrics_by_class": by_class, "metrics_by_slice": by_slice,
         "metrics_by_threshold": curves, "bootstrap_difference": bootstrap,
         "bootstrap_by_slice": bootstrap_by_slice, "operating_points": operating_points,
         "metrics_by_acquisition": acquisition_table(predictions, ground_truth, thresholds,
                                                     acquisitions),
-        "confusion_matrix": confusion,
+        "confusion_matrix": confusion, "average_precision": ap, "calibration": calibration,
     }
 
 

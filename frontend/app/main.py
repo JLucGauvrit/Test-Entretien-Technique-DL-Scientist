@@ -37,6 +37,14 @@ probablement jamais vu. La **précision** et les **fausses alertes par image** m
 pour les analystes, qui revoient chaque détection. Les lanceurs, prioritaires pour les
 clients, sont toujours présentés à part.
 
+**F1, AP et mAP.** Le **F1** résume précision et rappel en un chiffre, à un seuil donné. L'**AP**
+est l'aire sous la courbe précision-rappel d'une classe, tous seuils confondus ; le **mAP** est
+la moyenne des AP des trois classes. L'AP ne dépend que de l'ordre des scores : elle ne
+récompense pas un modèle qui augmente simplement tous ses scores.
+
+**Calibration.** Les prédictions sont rangées par tranche de score de 0,1 ; dans chaque tranche,
+on compare le score moyen à la part de détections correctes, TP / (TP + FP).
+
 **Matrice de confusion.** Les TP forment la diagonale. Les véhicules manqués et les fausses
 alertes sont ensuite appariés entre eux sans regarder la classe, au même seuil d'IoU : chaque
 paire est un véhicule bien localisé mais mal classé. Le reste va dans le « fond ». Les totaux
@@ -60,7 +68,9 @@ candidate − baseline et la part des tirages où le candidate est meilleur.
 - IoU 0,5 sur des objets de quelques pixels : tester un seuil plus bas avec le curseur IoU
   pour voir si les conclusions tiennent avec une localisation plus tolérante.
 - Appariement glouton (standard COCO / VOC) et non optimal (hongrois).
-- Pas d'étude de la dérive temporelle (18 mois d'acquisitions) ni de la calibration des scores.
+- Pas d'étude de la dérive temporelle (18 mois d'acquisitions).
+- AP, mAP, F1 et calibration sont donnés sans intervalle de confiance : un petit écart n'est
+  pas établi.
 """
 
 CSS = """
@@ -215,7 +225,7 @@ def render_confusion(ev, provider):
 
 def render_thresholds(ev, cv, cls, tb, tc):
     if not ev or not cv:
-        return charts.empty(), charts.empty(), charts.empty(), pd.DataFrame(), ""
+        return charts.empty(), charts.empty(), charts.empty(), pd.DataFrame(), pd.DataFrame(), ""
     thresholds = {"baseline": tb, "candidate": tc}
     curves = _curves_df(cv)
     n_acq = cv["n_acquisitions"]
@@ -226,7 +236,14 @@ def render_thresholds(ev, cv, cls, tb, tc):
     return (charts.threshold_figure(curves, cls, thresholds, n_acq),
             charts.pr_figure(curves, cls, thresholds),
             charts.histogram_figure(pd.DataFrame(cv["score_histograms"]), cls, thresholds),
-            views.operating_table(ev, cls, n_acq), note)
+            views.quality_table(ev, curves, thresholds), views.operating_table(ev, cls, n_acq), note)
+
+
+def render_calibration(ev, cls):
+    """Redessine la courbe de calibration et son tableau pour une classe, sans nouveau calcul."""
+    if not ev:
+        return charts.empty(), pd.DataFrame()
+    return charts.calibration_figure(pd.DataFrame(ev["calibration"]), cls), views.calibration_table(ev, cls)
 
 
 def render_slices(ev, cls, metric):
@@ -273,7 +290,7 @@ def render_export(ev):
     return info, api.archive(ev["evaluation_id"]), history
 
 
-def render_all(ev, cv, cls_t, tb, tc, cls_s, metric_s, sort, provider, confusion_prov):
+def render_all(ev, cv, cls_t, tb, tc, cls_s, metric_s, sort, provider, confusion_prov, cls_c):
     """Redessine tous les onglets après une évaluation.
 
     Les paramètres suivent l'ordre de view_inputs, les valeurs renvoyées celui de view_outputs.
@@ -283,7 +300,7 @@ def render_all(ev, cv, cls_t, tb, tc, cls_s, metric_s, sort, provider, confusion
             *render_slices(ev, cls_s, metric_s),
             acq_table, gr.update(choices=list(acq_table["Acquisition"]), value=first),
             *render_viewer(ev, first, tb, tc), *render_export(ev),
-            render_confusion(ev, confusion_prov))
+            render_confusion(ev, confusion_prov), *render_calibration(ev, cls_c))
 
 
 def pick_threshold(criterion):
@@ -350,6 +367,11 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
             with gr.Row():
                 pr_plot = gr.Plot(show_label=False)
                 histogram_plot = gr.Plot(show_label=False)
+            gr.Markdown("#### AP et F1 par classe\n"
+                        "**AP** : aire sous la courbe précision-rappel, sans choisir de seuil ; le **mAP** est la "
+                        "moyenne des trois classes. **F1** : précision et rappel en un chiffre, au seuil des "
+                        "curseurs, puis au meilleur seuil de chaque modèle.")
+            quality_df = gr.Dataframe(interactive=False, wrap=True, elem_classes="nice-table")
             gr.Markdown("#### Points de fonctionnement équivalents")
             operating_note = gr.Markdown()
             operating_df = gr.Dataframe(interactive=False, wrap=True, elem_classes="nice-table")
@@ -357,6 +379,16 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
                 same_fp_button = gr.Button("Candidate à même charge analyste", variant="secondary")
                 same_precision_button = gr.Button("Candidate à même précision")
                 same_recall_button = gr.Button("Candidate à même rappel")
+
+        with gr.Tab("Calibration"):
+            gr.Markdown("Le score annoncé dit-il vrai ? Sur la diagonale, oui. **En dessous**, le modèle est "
+                        "trop confiant ; **au-dessus**, il est trop prudent. Toutes les prédictions sont "
+                        "utilisées : les curseurs de confiance ne changent rien ici.")
+            calibration_class = gr.Radio([(views.CLASS_LABELS[c], c) for c in views.CLASSES], value="all",
+                                         label="Classe")
+            calibration_plot = gr.Plot(show_label=False)
+            calibration_df = gr.Dataframe(label="Détections correctes par tranche de score",
+                                          interactive=False, wrap=True, elem_classes="nice-table")
 
         with gr.Tab("Sous-groupes"):
             gr.Markdown("Où les modèles diffèrent : par fournisseur, satellite et conditions "
@@ -413,12 +445,13 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
     # --- câblage -------------------------------------------------------------------------------
     params = [dataset, iou, baseline_t, candidate_t, n_bootstrap, seed]
     view_inputs = [evaluation_state, curves_state, threshold_class, baseline_t, candidate_t,
-                   slice_class, slice_metric, acquisition_sort, acquisition_provider, confusion_provider]
-    view_outputs = [summary_html, class_plot, class_df,
-                    threshold_plot, pr_plot, histogram_plot, operating_df, operating_note,
+                   slice_class, slice_metric, acquisition_sort, acquisition_provider, confusion_provider,
+                   calibration_class]
+    threshold_outputs = [threshold_plot, pr_plot, histogram_plot, quality_df, operating_df, operating_note]
+    view_outputs = [summary_html, class_plot, class_df, *threshold_outputs,
                     slice_plot, slice_df, acquisition_df, acquisition_id,
                     acquisition_plot, acquisition_caption, export_info, download, history_df,
-                    confusion_plot]
+                    confusion_plot, calibration_plot, calibration_df]
 
     def evaluate_after(event):
         """Enchaîne : message d'attente -> POST /evaluations -> redessin de tous les onglets."""
@@ -456,7 +489,7 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
     for slider in (baseline_t, candidate_t):
         slider.release(render_thresholds,
                        inputs=[evaluation_state, curves_state, threshold_class, baseline_t, candidate_t],
-                       outputs=[threshold_plot, pr_plot, histogram_plot, operating_df, operating_note]) \
+                       outputs=threshold_outputs) \
               .then(render_viewer, inputs=[evaluation_state, acquisition_id, baseline_t, candidate_t],
                     outputs=[acquisition_plot, acquisition_caption])
     for control in (dataset, iou, baseline_t, candidate_t):
@@ -465,7 +498,9 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
 
     threshold_class.change(render_thresholds,
                            inputs=[evaluation_state, curves_state, threshold_class, baseline_t, candidate_t],
-                           outputs=[threshold_plot, pr_plot, histogram_plot, operating_df, operating_note])
+                           outputs=threshold_outputs)
+    calibration_class.change(render_calibration, inputs=[evaluation_state, calibration_class],
+                             outputs=[calibration_plot, calibration_df])
     confusion_provider.change(render_confusion, inputs=[evaluation_state, confusion_provider],
                               outputs=confusion_plot)
     for control in (slice_class, slice_metric):

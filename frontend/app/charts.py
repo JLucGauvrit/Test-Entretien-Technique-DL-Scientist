@@ -133,6 +133,33 @@ def histogram_figure(histograms: pd.DataFrame, cls: str, thresholds: dict) -> go
     return _style(fig, 440, "Où chaque modèle place ses scores", legend_below=True)
 
 
+def calibration_figure(table: pd.DataFrame, cls: str) -> go.Figure:
+    """Part de détections correctes selon le score annoncé, un point par tranche de score.
+
+    Sur la diagonale, le score dit vrai. En dessous, le modèle est trop confiant ; au-dessus,
+    il est trop prudent.
+
+    table : colonnes source, class, bin_start, n, tp, mean_score, precision.
+    """
+    table = table[table["class"] == cls]
+    if table.empty:
+        return empty("Aucune prédiction pour cette classe")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines", name="Calibration parfaite",
+                             line=dict(color=NEUTRAL, width=1.5, dash="dash"), hoverinfo="skip"))
+    for model in MODELS:
+        part = table[table["source"] == model].sort_values("bin_start")
+        fig.add_trace(go.Scatter(
+            x=part["mean_score"], y=part["precision"], mode="lines+markers", name=LABELS[model],
+            line=dict(color=COLORS[model], width=2),
+            marker=dict(size=9, line=dict(color="white", width=1.5)), customdata=part[["tp", "n"]],
+            hovertemplate="score moyen %{x:.2f}<br>correctes %{y:.1%} "
+                          "(%{customdata[0]} sur %{customdata[1]})<extra>" + LABELS[model] + "</extra>"))
+    fig.update_xaxes(title_text="Score annoncé (moyenne de la tranche)", range=[0, 1])
+    fig.update_yaxes(title_text="Détections correctes", tickformat=".0%", range=[0, 1.02])
+    return _style(fig, 460)
+
+
 def forest_figure(rows: pd.DataFrame, label_col: str = "label", title: str | None = None,
                   unit: str = "pts") -> go.Figure:
     """Différence candidate − baseline et son intervalle à 95 %, une ligne par groupe.

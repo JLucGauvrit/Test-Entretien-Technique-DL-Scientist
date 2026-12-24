@@ -191,6 +191,56 @@ def class_table(ev: dict) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+def _score(x) -> str:
+    """F1 sur 3 décimales, tiret s'il n'est pas défini."""
+    return "—" if x is None or pd.isna(x) else f"{x:.3f}"
+
+
+def quality_table(ev: dict, curves: pd.DataFrame, thresholds: dict[str, float]) -> pd.DataFrame:
+    """AP et F1 par classe, baseline / candidate ; la ligne « toutes classes » donne le mAP.
+
+    Le F1 est lu sur les courbes, au seuil des curseurs puis au meilleur seuil de chaque
+    modèle : comparer les deux montre la part de l'écart qui vient seulement du seuil.
+    """
+    ap = {(r["source"], r["class"]): r["ap"] for r in ev["average_precision"]}
+    out = []
+    for cls in CLASSES:
+        f1, best = {}, {}
+        for model, threshold in thresholds.items():
+            curve = curves[(curves["source"] == model) & (curves["class"] == cls)]
+            curve = curve.dropna(subset=["f1"])
+            if curve.empty:  # classe absente du jeu
+                f1[model], best[model] = None, "—"
+                continue
+            f1[model] = curve.loc[(curve["threshold"] - threshold).abs().idxmin(), "f1"]
+            top = curve.loc[curve["f1"].idxmax()]
+            best[model] = f"{_score(top['f1'])} (seuil {top['threshold']:.2f})"
+        ap_b, ap_c = (ap.get((model, cls)) for model in ("baseline", "candidate"))
+        delta = None if ap_b is None or ap_c is None else ap_c - ap_b
+        out.append({
+            "Classe": "Toutes classes (AP = mAP)" if cls == "all" else CLASS_LABELS[cls],
+            "AP baseline": pct(ap_b), "AP candidate": pct(ap_c), "Δ AP": pts(delta),
+            f"F1 baseline à {thresholds['baseline']:.2f}": _score(f1["baseline"]),
+            f"F1 candidate à {thresholds['candidate']:.2f}": _score(f1["candidate"]),
+            "F1 max baseline": best["baseline"], "F1 max candidate": best["candidate"],
+        })
+    return pd.DataFrame(out)
+
+
+def calibration_table(ev: dict, cls: str) -> pd.DataFrame:
+    """Une ligne par tranche de score : part de détections correctes et effectif de chaque modèle."""
+    rows = {(r["bin_start"], r["source"]): r for r in ev["calibration"] if r["class"] == cls}
+
+    def cell(start, model):
+        r = rows.get((start, model))
+        return f"{pct(r['precision'], 0)} ({r['tp']} / {r['n']})" if r else "—"
+
+    return pd.DataFrame([
+        {"Score annoncé": f"{start:.1f} – {start + 0.1:.1f}",
+         "Correctes baseline": cell(start, "baseline"), "Correctes candidate": cell(start, "candidate")}
+        for start in sorted({start for start, _ in rows})])
+
+
 def operating_table(ev: dict, cls: str, n_acq: int) -> pd.DataFrame:
     rows = [r for r in ev["operating_points"] if r["class"] == cls]
     out = []

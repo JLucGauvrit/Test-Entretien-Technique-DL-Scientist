@@ -70,7 +70,7 @@ sur `/results` (`RESULTS_DIR`).
 | `backend/app/main.py` | API FastAPI (routes ci-dessous) |
 | `backend/app/workspace.py` | Jeux de données disponibles (fourni + déposés) et cache de l'appariement par (jeu, IoU) |
 | `backend/app/run_evaluation.py` | `evaluate()` : toutes les tables de résultats à partir des tables appariées ; utilisable aussi en CLI |
-| `backend/app/evaluations/` | Package d'évaluation réutilisable : chargement (`data_collect.py`), appariement (`matching.py`), métriques (`metrics.py`), bootstrap par site (`uncertainty.py`), seuils équivalents (`operating_points.py`), matrice de confusion (`matrice_confusion.py`) |
+| `backend/app/evaluations/` | Package d'évaluation réutilisable : chargement (`data_collect.py`), appariement (`matching.py`), métriques (`metrics.py`), bootstrap par site (`uncertainty.py`), seuils équivalents (`operating_points.py`), matrice de confusion (`matrice_confusion.py`), AP et mAP (`average_precision.py`), calibration des scores (`calibration.py`) |
 | `frontend/app/` | Interface Gradio (`main.py` mise en page, `api.py` client HTTP, `charts.py` graphiques, `views.py` textes et tableaux) |
 | `data/` | `acquisitions.csv` + `ground_truth/`, `baseline/`, `candidate/` (un GeoJSON par acquisition) |
 | `results/` | Sorties des évaluations (`results/evaluations/<id>/` pour celles lancées depuis l'API) |
@@ -85,9 +85,9 @@ L'interface n'accède à rien d'autre que l'API : tout ce qu'elle montre est aus
 | `GET /health` | Santé |
 | `GET /datasets` · `POST /datasets` | Jeux disponibles · dépôt d'un `.zip` au format de `data/` (validé) |
 | `GET /datasets/{id}/summary` · `/acquisitions` | Résumé (images, sites, objets) · métadonnées ; `id = default` pour `data/` |
-| `GET /datasets/{id}/curves?iou_threshold=` | Rappel, précision, TP, FP par seuil de confiance (pas de 0,01) et histogrammes de scores |
+| `GET /datasets/{id}/curves?iou_threshold=` | Rappel, précision, F1, TP, FP par seuil de confiance (pas de 0,01) et histogrammes de scores |
 | `GET /datasets/{id}/acquisitions/{acq}/detections` | Polygones d'une image (en mètres) avec leur statut TP / FP / manqué aux seuils donnés |
-| `POST /evaluations` | Évaluation complète : un seuil **par modèle**, IC 95 % par bootstrap de sites, sous-groupes, seuils équivalents, table par image, matrice de confusion ; écrite sur disque |
+| `POST /evaluations` | Évaluation complète : un seuil **par modèle**, IC 95 % par bootstrap de sites, sous-groupes, seuils équivalents, table par image, matrice de confusion, AP / mAP, calibration ; écrite sur disque |
 | `GET /evaluations` · `GET /evaluations/{id}/archive` | Historique · archive `.zip` des CSV et du `config.json` |
 
 L'appariement prend ~45 s sur le jeu fourni : il est pré-calculé au démarrage de l'API (IoU 0,5) puis gardé en mémoire ; une évaluation prend ensuite quelques secondes.
@@ -97,7 +97,8 @@ L'appariement prend ~45 s sur le jeu fourni : il est pré-calculé au démarrage
 | Onglet | Contenu |
 |---|---|
 | Synthèse | Rappel, précision, fausses alertes par image avec IC 95 % ; lecture guidée (vérification de l'affirmation 57 % → 71 %, comparaison à charge analyste égale, sous-groupes défavorables) ; matrice de confusion des deux modèles, filtrable par fournisseur |
-| Seuil de confiance | Courbes rappel / fausses alertes selon le seuil, précision-rappel, distribution des scores TP / FP ; seuils du candidate qui égalent le baseline (charge, précision, rappel), applicables en un clic |
+| Seuil de confiance | Courbes rappel / fausses alertes selon le seuil, précision-rappel, distribution des scores TP / FP ; AP par classe, mAP et F1 ; seuils du candidate qui égalent le baseline (charge, précision, rappel), applicables en un clic |
+| Calibration | Part de détections correctes selon le score annoncé, par modèle et par classe |
 | Sous-groupes | Différences par fournisseur, satellite, GSD, angle, neige, nuages, avec IC 95 % |
 | Images | Images où les modèles divergent le plus ; vue vérité terrain / prédictions côte à côte |
 | Données | Résumé du jeu, métadonnées, dépôt d'un nouveau jeu `.zip` |
