@@ -39,8 +39,10 @@ M_PER_DEG_LON = 111_320      # mètres par degré de longitude à l'équateur
 def to_meters(polygon: Polygon, lon0: float, lat0: float) -> Polygon:
     """Projette un polygone lon/lat en mètres, autour du centre (lon0, lat0).
 
-    Un degré de longitude est plus court loin de l'équateur : sans projection, les surfaces
-    seraient déformées. L'approximation locale (plan tangent) suffit à l'échelle d'un site.
+    Les mètres rendent les surfaces lisibles et l'affichage fidèle. L'IoU, elle, serait la même
+    en degrés : la projection multiplie toutes les surfaces d'une image par le même facteur,
+    qui disparaît dans le rapport. L'approximation locale (plan tangent) suffit à l'échelle
+    d'un site.
 
     @param polygon: polygone en degrés (WGS84, ordre lon/lat).
     @param lon0: longitude du centre de l'acquisition, en degrés.
@@ -48,14 +50,20 @@ def to_meters(polygon: Polygon, lon0: float, lat0: float) -> Polygon:
     @return: géométrie en mètres, origine au centre. Un polygone invalide est réparé, ce qui
         peut donner un MultiPolygon.
     """
-
-    def f(lon, lat):
-        """Convertit des coordonnées en degrés en décalages (est, nord) en mètres."""
-        return (lon - lon0) * m_per_deg_lon, (lat - lat0) * M_PER_DEG_LAT
-
+    # Les méridiens se resserrent vers les pôles : un degré de longitude y est plus court
     m_per_deg_lon = M_PER_DEG_LON * math.cos(math.radians(lat0))
 
-    return make_valid(transform(f, polygon))
+    def offset_from_center(lon, lat):
+        """Convertit des coordonnées en degrés en décalages (est, nord) en mètres.
+
+        Formule::
+
+            delta x = (lon - lon0) * M_PER_DEG_LON * cos(lat0)
+            delta y = (lat - lat0) * M_PER_DEG_LAT
+        """
+        return (lon - lon0) * m_per_deg_lon, (lat - lat0) * M_PER_DEG_LAT
+
+    return make_valid(transform(offset_from_center, polygon))
 
 
 def iou(a: Polygon, b: Polygon) -> float:
@@ -68,15 +76,31 @@ def iou(a: Polygon, b: Polygon) -> float:
     intersection = a.intersection(b).area
     union = a.union(b).area
 
-    # pour éviter les divisions par zéro (cas où les polygones sont vides)
-    if union == 0:
+    if union == 0:  # deux polygones vides : on évite la division par zéro
         return 0.0
-    
     return intersection / union
 
 
-def match_group(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
-                iou_threshold: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _best_free_object(geometry: Polygon, object_geometries: list[Polygon],
+                      taken: set[int]) -> tuple[int | None, float]:
+    """Cherche l'objet encore libre que la prédiction recouvre le mieux.
+
+    @param geometry: polygone de la prédiction, en mètres.
+    @param object_geometries: polygones de tous les objets du groupe, en mètres.
+    @param taken: positions des objets déjà appariés, à ignorer.
+    @return: C{(position de l'objet, IoU)} ; C{(None, 0.0)} si aucun objet libre n'est recouvert.
+    """
+    best_object, best_iou = None, 0.0
+    for i, object_geometry in enumerate(object_geometries):
+        if i in taken:
+            continue
+        overlap = iou(geometry, object_geometry)
+        if overlap > best_iou:
+            best_object, best_iou = i, overlap
+    return best_object, best_iou
+
+
+def match_group(predictions: pd.DataFrame, ground_truth: pd.DataFrame, iou_threshold: float) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Appariement glouton pour UNE acquisition, UNE source, UNE classe.
 
     Chaque prédiction, de la plus sûre à la moins sûre, prend l'objet encore libre avec lequel
@@ -87,42 +111,51 @@ def match_group(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
     @param iou_threshold: IoU minimale pour accepter l'appariement.
     @return: deux tables :
 
-        - les prédictions triées par score décroissant, avec C{iou} (meilleure IoU parmi les
-          objets encore libres) et C{is_tp} (True si appariée) ;
+        - les prédictions triées par score décroissant, avec C{is_tp} (True si appariée) et
+          C{iou}, la meilleure IoU parmi les objets encore LIBRES : une deuxième détection du
+          même véhicule peut donc avoir une IoU de 0 ;
         - la vérité terrain avec C{matched_score}, score de la prédiction appariée (NaN si
           l'objet n'est jamais détecté).
     """
+    # 1. Les prédictions les plus sûres choisissent en premier
     predictions = predictions.sort_values("score", ascending=False)
-    ground_truth_geo = list(ground_truth["geometry"])
-    taken = set()  # indices des objets déjà appariés
+    object_geometries = list(ground_truth["geometry"])
 
-    ground_truth_scores = [float("nan")] * len(ground_truth_geo)
-    iou_scores, is_tp = [], []
+    taken = set()                                            # positions des objets déjà appariés
+    matched_scores = [float("nan")] * len(object_geometries)  # une valeur par objet
+    best_ious, is_tp = [], []                                # une valeur par prédiction
 
-    for score, geom in zip(predictions["score"], predictions["geometry"]):
-        best_iou, best_j = 0.0, None
-        for j, gt_geom in enumerate(ground_truth_geo):
-            if j in taken:
-                continue
-            value = iou(geom, gt_geom)
-            if value > best_iou:
-                best_iou, best_j = value, j
+    # 2. Chaque prédiction prend le meilleur objet encore libre, si l'IoU suffit
+    for score, geometry in zip(predictions["score"], predictions["geometry"]):
+        best_object, best_iou = _best_free_object(geometry, object_geometries, taken)
+        is_matched = best_object is not None and best_iou >= iou_threshold
+        
+        if is_matched:
+            taken.add(best_object)
+            matched_scores[best_object] = score
+        best_ious.append(best_iou)
+        is_tp.append(is_matched)
 
-        matched = best_j is not None and best_iou >= iou_threshold
-        if matched:
-            taken.add(best_j)
-            ground_truth_scores[best_j] = score
-        iou_scores.append(best_iou)
-        is_tp.append(matched)
-
-    # Types imposés : sinon une liste vide (groupe sans prédiction) donne une colonne non
-    # booléenne, la concaténation passe is_tp en object et `~is_tp` ne nie plus rien.
-    predictions = predictions.assign(iou=pd.Series(iou_scores, index=predictions.index, dtype=float),
+    # 3. Ajout des résultats en colonnes. Types imposés : sinon une liste vide (groupe sans
+    # prédiction) donne une colonne non booléenne, la concaténation passe is_tp en object et
+    # `~is_tp` ne nie plus rien.
+    predictions = predictions.assign(iou=pd.Series(best_ious, index=predictions.index, dtype=float),
                                      is_tp=pd.Series(is_tp, index=predictions.index, dtype=bool))
     ground_truth = ground_truth.assign(
-        matched_score=pd.Series(ground_truth_scores, index=ground_truth.index, dtype=float))
+        matched_score=pd.Series(matched_scores, index=ground_truth.index, dtype=float))
 
     return predictions, ground_truth
+
+
+def _select_group(table: pd.DataFrame, acquisition_id: str, cls: str) -> pd.DataFrame:
+    """Garde les lignes d'UNE image et d'UNE classe.
+
+    @param table: détections avec les colonnes C{acquisition_id} et C{class}.
+    @param acquisition_id: image voulue.
+    @param cls: classe voulue.
+    @return: les lignes correspondantes, table vide s'il n'y en a aucune.
+    """
+    return table[(table["acquisition_id"] == acquisition_id) & (table["class"] == cls)]
 
 
 def match_dataset(dataset: Dataset,
@@ -135,25 +168,32 @@ def match_dataset(dataset: Dataset,
     @param iou_threshold: IoU minimale pour accepter un appariement.
     @return: C{(table_predictions, table_verite_terrain)}, au format de L{match_group} avec les
         métadonnées d'acquisition en plus. Chaque objet réel apparaît DEUX fois dans la
-        seconde table, une par modèle : la colonne C{source} y vaut le modèle évalué, et non
-        C{ground_truth}.
+        seconde table, une par modèle, car il peut être trouvé par l'un et manqué par l'autre :
+        la colonne C{source} y vaut le modèle évalué, et non C{ground_truth}.
     """
-    df = dataset.detections_with_metadata()
-    df["geometry"] = [to_meters(g, lon, lat)
-                      for g, lon, lat in zip(df["geometry"], df["center_lon"], df["center_lat"])]
+    # 1. Toutes les géométries en mètres, autour du centre de leur image
+    detections = dataset.detections_with_metadata()
+    detections["geometry"] = [
+        to_meters(geometry, lon0, lat0) for geometry, lon0, lat0
+        in zip(detections["geometry"], detections["center_lon"], detections["center_lat"])]
+    objects = detections[detections["source"] == "ground_truth"]
 
-    gt_all = df[df["source"] == "ground_truth"]
-    pred_tables, gt_tables = [], []
-    for source in ("baseline", "candidate"):
-        preds_all = df[df["source"] == source]
-        keys = set(zip(gt_all["acquisition_id"], gt_all["class"])) | \
-               set(zip(preds_all["acquisition_id"], preds_all["class"]))
-        # Union des deux : un groupe sans prédiction donne des FN, sans objet des FP
-        for acq, cls in sorted(keys):
-            p = preds_all[(preds_all["acquisition_id"] == acq) & (preds_all["class"] == cls)]
-            g = gt_all[(gt_all["acquisition_id"] == acq) & (gt_all["class"] == cls)]
-            p, g = match_group(p, g, iou_threshold)
-            pred_tables.append(p)
-            gt_tables.append(g.assign(source=source))
+    matched_predictions, matched_objects = [], []
+    for model in ("baseline", "candidate"):
+        predictions = detections[detections["source"] == model]
 
-    return pd.concat(pred_tables, ignore_index=True), pd.concat(gt_tables, ignore_index=True)
+        # 2. Groupes (image, classe) avec au moins un objet OU une prédiction : un groupe sans
+        # prédiction donne des objets manqués, un groupe sans objet donne des fausses alertes
+        object_groups = set(zip(objects["acquisition_id"], objects["class"]))
+        prediction_groups = set(zip(predictions["acquisition_id"], predictions["class"]))
+
+        # 3. Appariement de chaque groupe, indépendamment des autres
+        for acquisition_id, cls in sorted(object_groups | prediction_groups):
+            group_predictions, group_objects = match_group(
+                _select_group(predictions, acquisition_id, cls),
+                _select_group(objects, acquisition_id, cls), iou_threshold)
+            matched_predictions.append(group_predictions)
+            matched_objects.append(group_objects.assign(source=model))
+
+    return (pd.concat(matched_predictions, ignore_index=True),
+            pd.concat(matched_objects, ignore_index=True))
