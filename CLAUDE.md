@@ -31,8 +31,10 @@ Deliverables: the evaluation code (reusable by a team), a report of at most 2 pa
 
 Front and back are separate services, each with its own `Dockerfile` and `requirements.txt` (versions pinned for repeatability).
 
-- `backend/app/`: FastAPI (`main.py`, entry point `main:app`) and the evaluation package `evaluations/` (`data_collect.py`, written by hand by the author).
-- `frontend/app/main.py`: Gradio UI, calls the backend through `API_URL`.
+- `backend/app/`: FastAPI (`main.py`, entry point `main:app`) and the evaluation package `evaluations/`, which depends on neither the API nor the UI. `run_evaluation.py` chains its modules and writes the results; `workspace.py` manages the available datasets and the matching cache.
+- `frontend/app/`: Gradio UI (`main.py` layout, `api.py` HTTP client, `charts.py`, `views.py`), calls the backend through `API_URL`.
+- `tests/`: unit tests of the backend, run with `python -m pytest tests` from the repository root.
+- `rapport.pdf`: the 2-page report (in French).
 - `data/` is mounted read-only at `/data` in the backend (`DATA_DIR`), `results/` at `/results` (`RESULTS_DIR`).
 
 Run with `docker compose up --build --watch` (Gradio on http://localhost:7860, API on http://localhost:8000/docs).

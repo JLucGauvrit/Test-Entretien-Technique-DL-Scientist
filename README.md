@@ -32,6 +32,18 @@ suffisant pour livrer ? Le contexte d'utilisation fixe les règles de la compara
 - **Les acquisitions d'un même site ne sont pas indépendantes** : le calcul d'incertitude doit en
   tenir compte.
 
+## La réponse
+
+**Ne pas livrer le candidate en l'état.** L'analyse complète est dans [`rapport.pdf`](rapport.pdf)
+(2 pages).
+
+- **Le gain annoncé ne vaut que pour les blindés.** Toutes classes confondues, le rappel passe de
+  54,2 % à 66,2 % au seuil de 0,5, avec 76 % de fausses alertes en plus.
+- **À nombre de fausses alertes égal, le gain disparaît** : le candidate perd 2,8 points de rappel,
+  et 8,8 points sur les lanceurs.
+- **La régression vient des lanceurs PLANET**, dont le rappel chute de 52,4 % à 24,2 % à charge
+  égale.
+
 ## Démarrage rapide
 
 Prérequis : Docker avec le plugin Compose.
@@ -150,6 +162,8 @@ montre pourquoi le seuil 0,5 n'a pas le même effet sur les deux modèles.
 
 ### Lancer l'évaluation sans Docker
 
+Avec Python 3.12, depuis la racine du dépôt :
+
 ```bash
 pip install -r backend/requirements.txt
 cd backend/app
@@ -200,6 +214,7 @@ python -m pytest tests
 | `data/` | `acquisitions.csv` + `ground_truth/`, `baseline/`, `candidate/` (un GeoJSON par acquisition) |
 | `results/` | Sorties des évaluations (`results/evaluations/<id>/` pour celles lancées depuis l'API) |
 | `tests/` | Tests unitaires |
+| `rapport.pdf` | Rapport d'analyse et recommandation (2 pages) |
 | `deploy/` | Déploiement sur la VM (voir [deploy/README.md](deploy/README.md)) |
 
 ### Interface

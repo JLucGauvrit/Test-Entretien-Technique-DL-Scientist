@@ -30,7 +30,8 @@ prises par score décroissant ; chacune prend l'objet encore libre avec lequel s
 plus forte, si cette IoU atteint le seuil (0,5 par défaut). Un objet n'est apparié qu'une
 fois : un doublon est une fausse alerte. Une prédiction de la mauvaise classe compte comme
 une fausse alerte **et** un véhicule manqué. Les polygones sont projetés en mètres autour du
-centre du site avant le calcul, pour que l'IoU ne dépende pas de la latitude.
+centre du site avant le calcul, pour des surfaces lisibles et un affichage fidèle ; l'IoU serait
+la même en degrés.
 
 **Métriques.** Le **rappel** passe en premier : un véhicule non détecté ne sera très
 probablement jamais vu. La **précision** et les **fausses alertes par image** mesurent le coût
