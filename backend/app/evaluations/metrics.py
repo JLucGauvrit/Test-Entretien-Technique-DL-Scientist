@@ -52,20 +52,25 @@ def metrics_at_threshold(predictions: pd.DataFrame, ground_truth: pd.DataFrame,
         0 dans ces deux cas, car il n'y a aucun TP.
     """
     by = list(by)
+
+    # 1. Ce qui passe le seuil. Un objet jamais détecté a un matched_score NaN, et NaN >= seuil
+    # est toujours faux : il n'est donc jamais compté comme trouvé.
     kept = predictions[predictions["score"] >= _per_row_threshold(predictions, threshold)]
+    found_objects = ground_truth[
+        ground_truth["matched_score"] >= _per_row_threshold(ground_truth, threshold)]
 
-    n_gt = ground_truth.groupby(by).size()
-    found = ground_truth[ground_truth["matched_score"]
-                         >= _per_row_threshold(ground_truth, threshold)].groupby(by).size()
-    tp = kept[kept["is_tp"]].groupby(by).size()
-    fp = kept[~kept["is_tp"]].groupby(by).size()
-
-    out = pd.concat({"n_gt": n_gt, "found": found, "tp": tp, "fp": fp}, axis=1)
-    out = out.fillna(0).astype(int)
+    # 2. Nombre de lignes par groupe. Un groupe absent d'une des tables y compte pour 0.
+    rows_to_count = {"n_gt": ground_truth, "found": found_objects,
+                     "tp": kept[kept["is_tp"]], "fp": kept[~kept["is_tp"]]}
+    counts = {name: rows.groupby(by).size() for name, rows in rows_to_count.items()}
+    out = pd.concat(counts, axis=1).fillna(0).astype(int)
     out["fn"] = out["n_gt"] - out["found"]
-    # groupe sans objet de vérité terrain ou sans prédiction : métrique non définie (NaN)
+
+    # 3. Métriques. Sans objet, le rappel n'est pas défini ; sans prédiction gardée, c'est la
+    # précision : on met NaN, pas 0.
+    n_kept = out["tp"] + out["fp"]
     out["recall"] = (out["found"] / out["n_gt"]).where(out["n_gt"] > 0)
-    out["precision"] = (out["tp"] / (out["tp"] + out["fp"])).where(out["tp"] + out["fp"] > 0)
+    out["precision"] = (out["tp"] / n_kept).where(n_kept > 0)
     # 2TP / (2TP + FP + FN) = 2PR / (P + R), mais reste défini quand P ou R ne l'est pas
     out["f1"] = 2 * out["tp"] / (2 * out["tp"] + out["fp"] + out["fn"])
     return out.reset_index()
