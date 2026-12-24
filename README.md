@@ -206,7 +206,7 @@ python -m pytest tests
 
 | Onglet | Contenu |
 |---|---|
-| Synthèse | Rappel, précision, fausses alertes par image avec IC 95 % ; lecture guidée (vérification de l'affirmation 57 % → 71 %, comparaison à charge analyste égale, sous-groupes défavorables) ; matrice de confusion des deux modèles, filtrable par fournisseur |
+| Synthèse | Rappel, précision, fausses alertes par image avec IC 95 % ; matrice de confusion des deux modèles, filtrable par fournisseur |
 | Seuil de confiance | Courbes rappel / fausses alertes selon le seuil, précision-rappel, distribution des scores TP / FP ; AP par classe, mAP et F1 ; seuils du candidate qui égalent le baseline (charge, précision, rappel), applicables en un clic |
 | Calibration | Part de détections correctes selon le score annoncé, par modèle et par classe |
 | Sous-groupes | Différences par fournisseur, satellite, GSD, angle, neige, nuages, avec IC 95 % |
