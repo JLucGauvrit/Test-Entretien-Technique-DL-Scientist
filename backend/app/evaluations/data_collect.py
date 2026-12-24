@@ -64,8 +64,8 @@ class Dataset:
     @ivar warnings: anomalies non bloquantes rencontrées au chargement.
     """
 
-    acquisitions: pd.DataFrame  # une ligne par acquisition (métadonnées)
-    detections: pd.DataFrame    # une ligne par polygone, toutes sources confondues
+    acquisitions: pd.DataFrame
+    detections: pd.DataFrame
     warnings: list[str] = field(default_factory=list)
 
     def detections_with_metadata(self) -> pd.DataFrame:
@@ -157,10 +157,13 @@ def load_dataset(data_dir: Path | None = None) -> Dataset:
     @raise OSError: acquisitions.csv introuvable.
     """
     data_dir = Path(data_dir) if data_dir else default_data_dir()
-    acquisitions = load_acquisitions(data_dir / "acquisitions.csv")
-    expected_ids = set(acquisitions["acquisition_id"])
     warnings: list[str] = []
 
+    # 1. Le CSV donne la liste des acquisitions attendues
+    acquisitions = load_acquisitions(data_dir / "acquisitions.csv")
+    expected_ids = set(acquisitions["acquisition_id"])
+
+    # 2. Pour chaque source, un fichier GeoJSON par acquisition attendue
     rows = []
     for source in SOURCES:
         folder = data_dir / source
@@ -180,11 +183,13 @@ def load_dataset(data_dir: Path | None = None) -> Dataset:
 
     detections = pd.DataFrame(rows, columns=list(DETECTION_COLUMNS))
 
+    # 3. Une prédiction sans score valide fausserait les métriques : on refuse
     is_prediction = detections["source"] != "ground_truth"
     scores = detections.loc[is_prediction, "score"]
     if scores.isna().any() or not scores.between(0, 1).all():
         raise ValueError("Score manquant ou hors de [0, 1] dans les prédictions")
 
+    # 4. Un polygone invalide sera réparé à la projection : on le signale seulement
     n_invalid = int((~detections["geometry"].map(lambda g: g.is_valid)).sum())
     if n_invalid:
         warnings.append(f"{n_invalid} polygone(s) invalide(s) (auto-intersection)")
