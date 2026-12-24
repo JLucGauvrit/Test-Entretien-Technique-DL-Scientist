@@ -1,4 +1,4 @@
-"""Mise en forme des résultats de l'API : cartes HTML, lecture guidée, tableaux.
+"""Mise en forme des résultats de l'API : cartes HTML, tableaux.
 
 Aucun calcul de métrique ici : tout vient de l'API. On ne fait que choisir, formater et
 formuler (ex. « l'intervalle à 95 % exclut 0 »).
@@ -23,7 +23,6 @@ CRITERIA_LABELS = {
     "same_precision": "Même précision",
     "same_recall": "Même rappel",
 }
-CLAIM = (0.57, 0.71)  # affirmation du collègue : rappel 57 % -> 71 % au seuil 0,5
 
 
 def pct(x, digits: int = 1) -> str:
@@ -85,61 +84,7 @@ def _workload_kpi(ev: dict, n_acq: int) -> str:
     </div>"""
 
 
-def _claim_sentence(curves: pd.DataFrame) -> str:
-    at_half = curves[np.isclose(curves["threshold"], 0.5)]
-    if at_half.empty:
-        return ""
-    wide = at_half.pivot(index="class", columns="source", values="recall")
-    distance = (wide["baseline"] - CLAIM[0]).abs() + (wide["candidate"] - CLAIM[1]).abs()
-    best = distance.idxmin()
-    overall = wide.loc["all"]
-    text = (f"<b>Affirmation à vérifier</b> : au seuil 0,5, rappel 57 % → 71 %. "
-            f"Mesuré ici toutes classes : <b>{pct(overall['baseline'])} → {pct(overall['candidate'])}</b>.")
-    if best != "all" and distance[best] < 0.03:
-        text += (f" Les chiffres annoncés correspondent à la classe <b>{CLASS_LABELS[best]}</b> "
-                 f"({pct(wide.loc[best, 'baseline'])} → {pct(wide.loc[best, 'candidate'])}), "
-                 "pas à l'ensemble.")
-    return text
-
-
-def _operating_sentence(ev: dict, cls: str, n_acq: int) -> str:
-    rows = [r for r in ev["operating_points"] if r["class"] == cls and r["criterion"] == "same_fp"]
-    if not rows or rows[0]["threshold"] is None:
-        return ""
-    r = rows[0]
-    delta = r["recall"] - r["recall_reference"]
-    already = abs(ev["config"]["confidence_threshold"]["candidate"] - r["threshold"]) < 0.005
-    ci_note = ("intervalle dans les cartes ci-dessus" if already and cls == "all" else
-               "sans intervalle de confiance : bouton « Candidate à même charge analyste » de "
-               "l'onglet <i>Seuil de confiance</i> pour l'obtenir")
-    text = (f"<b>À charge analyste égale</b> ({CLASS_LABELS[cls].lower()}, baseline à "
-            f"{r['reference_threshold']:.2f}) : candidate réglé à <b>{r['threshold']:.2f}</b> "
-            f"({r['fp']:.0f} FP contre {r['fp_reference']:.0f}), rappel "
-            f"<b>{pct(r['recall_reference'])} → {pct(r['recall'])}</b> ({pts(delta)}, {ci_note}). ")
-    if delta < 0.02:
-        return text + ("Le gain observé au même seuil vient donc surtout d'un décalage des scores "
-                       "du candidate, pas de meilleures détections.")
-    return text + "Le gain résiste à l'égalisation de la charge analyste."
-
-
-def _slice_sentence(ev: dict) -> str:
-    rows = pd.DataFrame(ev["bootstrap_by_slice"])
-    if rows.empty:
-        return ""
-    worse = rows[(rows["delta_high"] < 0) & (rows["class"].isin(["all", "vehicle-launcher"]))]
-    if worse.empty:
-        return ("<b>Sous-groupes</b> : aucun fournisseur, satellite ou condition d'acquisition où le "
-                "candidate est significativement moins bon (toutes classes et lanceurs).")
-    items = [f"{METRIC_LABELS[r['metric']].lower()} {CLASS_LABELS[r['class']].lower()} · "
-             f"{SLICE_LABELS.get(r['slice'], r['slice']).lower()} {html.escape(str(r['group']))} "
-             f"({pts(r['delta'])})"
-             for r in worse.sort_values("delta").head(6).to_dict("records")]
-    return ("<b>Sous-groupes où le candidate est significativement moins bon</b> : "
-            + " ; ".join(items) + (f" (et {len(worse) - 6} autres)" if len(worse) > 6 else "")
-            + ". Voir l'onglet <i>Sous-groupes</i> (attention aux comparaisons multiples).")
-
-
-def summary_html(ev: dict, curves: pd.DataFrame) -> str:
+def summary_html(ev: dict) -> str:
     config = ev["config"]
     n_acq = config["dataset"]["n_acquisitions"]
     t = config["confidence_threshold"]
@@ -154,13 +99,9 @@ def summary_html(ev: dict, curves: pd.DataFrame) -> str:
         _kpi("Précision · toutes classes", _bootstrap_row(ev, "all", "precision")),
         _workload_kpi(ev, n_acq),
     ])
-    reading = [s for s in (_claim_sentence(curves), _operating_sentence(ev, "all", n_acq),
-                           _operating_sentence(ev, "vehicle-launcher", n_acq), _slice_sentence(ev)) if s]
-    items = "".join(f"<li>{s}</li>" for s in reading)
     return (f"{header}<div class='kpi-grid'>{cards}</div>"
-            f"<div class='reading'><div class='reading-title'>Lecture guidée</div><ul>{items}</ul>"
-            "<div class='reading-foot'>IC 95 % : bootstrap apparié par site (les images d'un même "
-            "site ne sont pas indépendantes). « Non établi » = l'intervalle contient 0.</div></div>")
+            "<div class='kpi-note'>IC 95 % : bootstrap apparié par site (les images d'un même "
+            "site ne sont pas indépendantes). « Non établi » = l'intervalle contient 0.</div>")
 
 
 def class_rows(ev: dict) -> pd.DataFrame:
