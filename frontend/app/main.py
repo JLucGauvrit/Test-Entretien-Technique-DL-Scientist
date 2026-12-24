@@ -122,8 +122,7 @@ def dataset_choices() -> list[tuple[str, str]]:
 
 def api_status() -> str:
     ok = api.healthy()
-    return (f"<span class='api-pill'>{'🟢 API connectée' if ok else '🔴 API injoignable'} · "
-            f"{api.API_URL}</span>")
+    return (f"<span class='api-pill'>{'🟢 API connectée' if ok else '🔴 API injoignable'}")
 
 
 def on_load():
