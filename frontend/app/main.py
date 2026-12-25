@@ -12,7 +12,7 @@ from pathlib import Path
 import gradio as gr
 import pandas as pd
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -310,6 +310,15 @@ def pick_threshold(criterion):
 # Documentation générée par pydoctor : /doc dans l'image Docker, docs/api du dépôt en local.
 DOCS_DIR = Path(os.environ.get("DOCS_DIR", Path(__file__).parent / "../../docs/api"))
 
+# Routes de l'API Gradio : description des fonctions et appels directs. L'interface ne s'en sert
+# pas, elle passe par /gradio_api/queue/, qui doit rester ouvert.
+CLOSED_ROUTES = ("/config", "/gradio_api/info", "/gradio_api/openapi.json",
+                 "/gradio_api/run", "/gradio_api/api", "/gradio_api/call")
+
+
+def closed_route():
+    raise HTTPException(404)
+
 
 # --- mise en page ----------------------------------------------------------------------------
 
@@ -511,15 +520,27 @@ with gr.Blocks(title="Detector evaluation · baseline vs candidate", fill_width=
     acquisition_id.change(render_viewer, inputs=[evaluation_state, acquisition_id, baseline_t, candidate_t],
                           outputs=[acquisition_plot, acquisition_caption])
 
+# "private" masque les fonctions, mais Gradio accepte encore les appels directs : c'est
+# CLOSED_ROUTES qui les refuse.
+for fn in demo.fns.values():
+    fn.api_visibility = "private"
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("GRADIO_SERVER_PORT", 7860))
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    # À déclarer avant Gradio, qui prend tout "/".
+    for route in CLOSED_ROUTES:
+        for path in (route, route + "/{rest:path}"):
+            app.api_route(path, methods=["GET", "HEAD", "POST"])(closed_route)
     # La doc passe par le même port que l'interface. À monter avant Gradio, qui prend tout "/".
     if DOCS_DIR.is_dir():
         # Sans la barre finale, les liens relatifs de la doc seraient cassés.
         app.get("/doc")(lambda: RedirectResponse("/doc/"))
         app.mount("/doc", StaticFiles(directory=DOCS_DIR, html=True))
+    # Gradio n'enregistre l'historique que des fonctions publiques : la page serait vide.
     app = gr.mount_gradio_app(app, demo, path="/", server_port=port, css=CSS,
+                              footer_links=["gradio", "settings"], run_history=False,
+                              app_kwargs={"openapi_url": None},
                               theme=gr.themes.Soft(primary_hue="blue", neutral_hue="slate"))
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
